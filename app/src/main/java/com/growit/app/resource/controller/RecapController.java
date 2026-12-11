@@ -1,7 +1,10 @@
 package com.growit.app.resource.controller;
 
+import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -26,9 +29,41 @@ public class RecapController {
   private final HttpClient client =
       HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
   private final int recapPort;
+  private final boolean manageProcess;
+  private final String serviceEntry;
+  private Process recapProcess;
 
-  public RecapController(@Value("${RECAP_PORT:8176}") int recapPort) {
+  public RecapController(
+      @Value("${RECAP_PORT:8176}") int recapPort,
+      @Value("${RECAP_MANAGE_PROCESS:false}") boolean manageProcess,
+      @Value("${RECAP_SERVICE_ENTRY:/opt/recap/server.js}") String serviceEntry) {
     this.recapPort = recapPort;
+    this.manageProcess = manageProcess;
+    this.serviceEntry = serviceEntry;
+  }
+
+  private synchronized void startRecapIfNecessary() throws IOException, InterruptedException {
+    if (!manageProcess || (recapProcess != null && recapProcess.isAlive())) {
+      return;
+    }
+
+    recapProcess =
+        new ProcessBuilder("node", "--max-old-space-size=128", serviceEntry).inheritIO().start();
+    for (int attempt = 0; attempt < 30 && recapProcess.isAlive(); attempt++) {
+      try (var socket = new Socket()) {
+        socket.connect(new InetSocketAddress("127.0.0.1", recapPort), 100);
+        return;
+      } catch (IOException error) {
+        Thread.sleep(100);
+      }
+    }
+    recapProcess.destroy();
+    throw new IOException("Recap process did not start.");
+  }
+
+  @PreDestroy
+  synchronized void stopRecap() {
+    if (recapProcess != null) recapProcess.destroy();
   }
 
   @RequestMapping("/{endpoint:room|video|push|track|link|health}")
@@ -39,6 +74,7 @@ public class RecapController {
         return failure(HttpStatus.PAYLOAD_TOO_LARGE, "보낸 내용이 너무 커요.");
       }
 
+      startRecapIfNecessary();
       String query = request.getQueryString();
       String path = "/api/" + endpoint + (query == null ? "" : "?" + query);
       HttpRequest.Builder upstream =

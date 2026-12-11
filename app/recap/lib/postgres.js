@@ -6,25 +6,61 @@ const expiry = "(now() + make_interval(secs => $4::double precision))";
 
 export function createPostgresStore() {
   const jdbc = process.env.SPRING_DATASOURCE_URL;
-  const connectionString = process.env.RECAP_DATABASE_URL || jdbc?.replace(/^jdbc:/, "");
+  const explicitUrl = process.env.RECAP_DATABASE_URL;
+  const connectionString = explicitUrl || jdbc?.replace(/^jdbc:/, "");
   if (!connectionString?.startsWith("postgresql://")) return null;
 
+  const url = new URL(connectionString);
+  if (!explicitUrl) {
+    const user = process.env.SPRING_DATASOURCE_USERNAME;
+    const password = process.env.SPRING_DATASOURCE_PASSWORD;
+    if (!user || !password) return null;
+    // pg parses connectionString after the other Pool options. Put the JDBC
+    // credentials in that URL so its empty user/password cannot override them.
+    url.username = encodeURIComponent(user);
+    url.password = encodeURIComponent(password);
+  }
+
   const pool = new pg.Pool({
-    connectionString,
-    ...(process.env.RECAP_RDS_CA && new URL(connectionString).hostname.endsWith(".rds.amazonaws.com")
+    connectionString: url.href,
+    ...(process.env.RECAP_RDS_CA && url.hostname.endsWith(".rds.amazonaws.com")
       ? { ssl: { ca: readFileSync(process.env.RECAP_RDS_CA, "utf8") } }
       : {}),
-    ...(process.env.RECAP_DATABASE_URL ? {} : {
-      user: process.env.SPRING_DATASOURCE_USERNAME,
-      password: process.env.SPRING_DATASOURCE_PASSWORD,
-    }),
     connectionTimeoutMillis: 3000,
     idleTimeoutMillis: 10000,
     max: 2,
   });
   pool.on("error", (err) => console.error("Recap idle database connection failed:", err.code));
 
-  const query = (sql, args) => pool.query(sql, args);
+  let initialization;
+  async function initialize() {
+    const schema = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
+    const connection = await pool.connect();
+    try {
+      await connection.query("BEGIN");
+      await connection.query("SELECT pg_advisory_xact_lock(735184201)");
+      await connection.query(schema);
+      await connection.query("COMMIT");
+    } catch (error) {
+      await connection.query("ROLLBACK");
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async function ensureSchema() {
+    initialization ??= initialize().catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
+    await initialization;
+  }
+
+  const query = async (sql, args) => {
+    await ensureSchema();
+    return pool.query(sql, args);
+  };
   const read = async (key, field) => (
     await query(`SELECT value FROM recap_storage WHERE entry_key = $1 AND field = $2 AND ${live}`, [key, field])
   ).rows[0]?.value ?? null;
@@ -57,6 +93,7 @@ export function createPostgresStore() {
       await query("SELECT 1 FROM recap_storage LIMIT 1");
     },
     async initializeRoom(roomKey, room, ttl, memberKey, memberId, member, revealKey) {
+      await ensureSchema();
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
