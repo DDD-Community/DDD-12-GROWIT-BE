@@ -51,10 +51,15 @@ test("room credentials, renderer proxy and browser push are wired to the service
     VIDEO_API_AUTH: "tester:local-only",
     VIDEO_TEAM_CODE: "local-team",
     CRON_SECRET: "local-scheduler",
+    RECAP_GOOGLE_CLIENT_ID: "test-client",
+    RECAP_GOOGLE_CLIENT_SECRET: "test-secret",
+    RECAP_INTEGRATION_KEY: "ab".repeat(32),
     VAPID_PUBLIC_KEY: vapid.pub,
     VAPID_PRIVATE_KEY: vapid.priv,
   };
-  const server = spawn(process.execPath, ["server.js"], { env, stdio: "inherit" });
+  const server = spawn(process.execPath, ["--import", "./test/fixtures/google-calendar.js", "server.js"], {
+    env, stdio: "inherit",
+  });
   t.after(async () => {
     const exited = once(server, "exit");
     server.kill();
@@ -101,4 +106,47 @@ test("room credentials, renderer proxy and browser push are wired to the service
   assert.equal((await (await call("push")).json()).key, vapid.pub);
   assert.equal((await call("push?check=1")).status, 401);
   assert.equal((await call("push?check=1", { headers: { Authorization: "Bearer local-scheduler" } })).status, 200);
+
+  if (db) {
+    const connection = "http://127.0.0.1:" + port + "/externals/recap/integrations/calendar/";
+    const blocked = await fetch(connection + "start", { method: "POST", headers: { Origin: "https://example.org" } });
+    assert.equal(blocked.status, 403);
+    const flow = await fetch(connection + "start", { method: "POST", headers: { Origin: "https://grow-it.me" } });
+    assert.equal(flow.status, 200);
+    const sessionCookie = flow.headers.get("set-cookie");
+    assert.match(sessionCookie, /^__Host-growit-recap-calendar=/);
+    assert.match(sessionCookie, /HttpOnly; SameSite=Lax/);
+    const google = new URL((await flow.json()).url);
+    assert.equal(google.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(google.searchParams.get("redirect_uri"), "https://api.grow-it.me/externals/recap/integrations/calendar/callback");
+    const callbackUrl = connection + "callback?error=access_denied&state=" + google.searchParams.get("state");
+    assert.equal((await fetch(callbackUrl, { redirect: "manual" })).status, 400);
+    const options = { headers: { Cookie: sessionCookie.split(";")[0] }, redirect: "manual" };
+    const callback = await fetch(callbackUrl, options);
+    assert.equal(callback.status, 303);
+    assert.equal(callback.headers.get("location"), "https://grow-it.me/recap/connections/index.html#calendar=cancelled");
+    assert.equal((await fetch(callbackUrl, options)).status, 400);
+
+    const ownerHeaders = { ...options.headers, Origin: "https://grow-it.me" };
+    const retry = await fetch(connection + "start", { method: "POST", headers: ownerHeaders });
+    assert.equal(retry.status, 200);
+    const state = new URL((await retry.json()).url).searchParams.get("state");
+    const authorized = await fetch(connection + "callback?code=fixture-code&state=" + state, options);
+    assert.equal(authorized.status, 303);
+    assert.equal(authorized.headers.get("location"), "https://grow-it.me/recap/connections/index.html#calendar=finished");
+    const calendarStatus = async (headers) => (await (await fetch(connection + "status", { headers })).json()).status;
+    assert.equal(await calendarStatus(ownerHeaders), "connected");
+    assert.equal(await calendarStatus(undefined), "not_connected");
+
+    const events = await fetch(connection + "events?from=2026-12-01T00:00:00Z&to=2026-12-31T00:00:00Z", options);
+    assert.equal(events.status, 200);
+    assert.deepEqual(await events.json(), {
+      items: [{ id: "event-1", title: "QA 일정", start: "2026-12-11", end: "2026-12-12", allDay: true }],
+      nextCursor: null,
+    });
+    const disconnected = await fetch(connection + "disconnect", { method: "POST", headers: ownerHeaders });
+    assert.equal(disconnected.status, 200);
+    assert.match(disconnected.headers.get("set-cookie"), /Max-Age=0/);
+    assert.equal(await calendarStatus(ownerHeaders), "not_connected");
+  }
 });

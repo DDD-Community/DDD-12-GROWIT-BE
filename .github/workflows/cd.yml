@@ -60,6 +60,9 @@ jobs:
           RECAP_CRON_SECRET: ${{ secrets.RECAP_CRON_SECRET }}
           RECAP_VIDEO_API_BASE: ${{ vars.RECAP_VIDEO_API_BASE || 'https://slow-teeth-logical-legislation.trycloudflare.com' }}
           RECAP_VIDEO_API_AUTH: ${{ secrets.RECAP_VIDEO_API_AUTH }}
+          RECAP_GOOGLE_CLIENT_ID: ${{ secrets.RECAP_GOOGLE_CLIENT_ID }}
+          RECAP_GOOGLE_CLIENT_SECRET: ${{ secrets.RECAP_GOOGLE_CLIENT_SECRET }}
+          RECAP_INTEGRATION_KEY: ${{ secrets.RECAP_INTEGRATION_KEY }}
           RECAP_VIDEO_TEAM_CODE: ${{ secrets.RECAP_VIDEO_TEAM_CODE }}
         run: |
           umask 077
@@ -80,7 +83,10 @@ jobs:
               CRON_SECRET: env.RECAP_CRON_SECRET,
               VIDEO_API_BASE: env.RECAP_VIDEO_API_BASE,
               VIDEO_API_AUTH: env.RECAP_VIDEO_API_AUTH,
-              VIDEO_TEAM_CODE: env.RECAP_VIDEO_TEAM_CODE
+              VIDEO_TEAM_CODE: env.RECAP_VIDEO_TEAM_CODE,
+              RECAP_GOOGLE_CLIENT_ID: env.RECAP_GOOGLE_CLIENT_ID,
+              RECAP_GOOGLE_CLIENT_SECRET: env.RECAP_GOOGLE_CLIENT_SECRET,
+              RECAP_INTEGRATION_KEY: env.RECAP_INTEGRATION_KEY
             } | with_entries(select(.value != null and .value != ""))))
           }' lambda-env.json > prod-env.json
           jq --arg url "$DEV_DATABASE_URL" '{Variables: (. + {SPRING_DATASOURCE_URL: $url})}' lambda-env.json > dev-env.json

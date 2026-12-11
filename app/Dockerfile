@@ -8,6 +8,7 @@ COPY recap/package*.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY recap/api ./api
 COPY recap/lib ./lib
+COPY recap/oauth ./oauth
 COPY recap/public ./public
 COPY recap/server.js recap/schema.sql ./
 
