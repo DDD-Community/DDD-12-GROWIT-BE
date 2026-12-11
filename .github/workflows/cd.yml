@@ -63,6 +63,8 @@ jobs:
           RECAP_VIDEO_TEAM_CODE: ${{ secrets.RECAP_VIDEO_TEAM_CODE }}
         run: |
           umask 077
+          PREVIOUS_PROD_VERSION=$(aws lambda get-alias --function-name "$LAMBDA_FUNCTION_NAME" --name prod --query FunctionVersion --output text)
+          echo "PREVIOUS_PROD_VERSION=$PREVIOUS_PROD_VERSION" >> "$GITHUB_ENV"
           DEV_IMAGE_URI=$(aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --query 'Code.ResolvedImageUri' --output text)
           echo "DEV_IMAGE_URI=$DEV_IMAGE_URI" >> "$GITHUB_ENV"
           aws lambda get-function-configuration \
@@ -112,5 +114,11 @@ jobs:
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
       - name: Verify API
         run: |
-          curl --fail --retry 5 --retry-delay 10 "$API_URL/actuator/health"
+          curl --fail --retry 4 --retry-all-errors --retry-delay 5 --max-time 25 "$API_URL/actuator/health"
           curl --fail --retry 5 --retry-all-errors --retry-delay 10 "$API_URL/externals/recap/health" | jq -e '.room == true'
+      - name: Restore previous production version after a failed health check
+        if: failure() && env.PROD_VERSION != '' && env.PREVIOUS_PROD_VERSION != ''
+        run: |
+          aws lambda update-alias --function-name "$LAMBDA_FUNCTION_NAME" --name prod \
+            --function-version "$PREVIOUS_PROD_VERSION" --query FunctionVersion --output text
+          curl --fail --retry 5 --retry-all-errors --retry-delay 5 --max-time 25 "$API_URL/actuator/health"
