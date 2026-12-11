@@ -32,8 +32,7 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
       throws ServletException, IOException {
 
     // ELB Health Check 로깅 제외
-    if (isHealthCheckRequest(request)
-        || request.getRequestURI().startsWith("/externals/recap/")) {
+    if (isHealthCheckRequest(request) || request.getRequestURI().startsWith("/externals/recap/")) {
       filterChain.doFilter(request, response);
       return;
     }
