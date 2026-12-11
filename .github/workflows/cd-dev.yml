@@ -49,25 +49,30 @@ jobs:
           ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker buildx build --platform linux/arm64 \
+          docker buildx build --platform linux/arm64 --provenance=false --sbom=false \
             --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" --push ./app
           echo "IMAGE_URI=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_ENV"
       - name: Deploy image to Lambda
         run: |
+          umask 077
           aws lambda get-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
             --query 'Environment.Variables' > lambda-env.json
           jq --arg url "$DEV_DATABASE_URL" \
             '{Variables: (. + {SPRING_DATASOURCE_URL: $url})}' \
             lambda-env.json > dev-env.json
+          aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$IMAGE_URI" \
+            --query 'LastUpdateStatus' --output text
+          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
           aws lambda update-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
-            --environment file://dev-env.json
-          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
-          aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$IMAGE_URI"
+            --environment file://dev-env.json --query 'LastUpdateStatus' --output text
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
       - name: Verify API
-        run: curl --fail --retry 5 --retry-delay 10 "$API_URL/actuator/health"
+        run: |
+          curl --fail --retry 5 --retry-all-errors --retry-delay 5 --max-time 25 "$API_URL/actuator/health"
+          curl --fail --retry 5 --retry-all-errors --retry-delay 5 --max-time 25 "$API_URL/externals/recap/health" | jq -e '.room == true'
+          curl --fail --retry 3 --retry-all-errors --retry-delay 5 --max-time 25 "$API_URL/externals/recap/integrations/calendar/status" | jq -e '.status == "unconfigured"'
 
   notify:
     name: Notify Slack
