@@ -1,10 +1,10 @@
-name: Restore previous production backend
+name: Inspect Recap Lambda candidate
 
 on:
   workflow_dispatch:
     inputs:
       failed_version:
-        description: Verified failing Lambda version currently pointed to by prod
+        description: Candidate version to inspect
         type: string
         required: true
 
@@ -13,26 +13,36 @@ permissions:
   id-token: write
 
 jobs:
-  restore:
+  inspect:
     runs-on: ubuntu-latest
     environment: production
+    env:
+      CANDIDATE: ${{ inputs.failed_version }}
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::009075573241:role/growit-github-backend-deploy
           aws-region: ap-northeast-2
-      - name: Restore previous production alias
-        env:
-          FAILED_VERSION: ${{ inputs.failed_version }}
+      - name: Read candidate runtime settings
+        continue-on-error: true
         run: |
-          [[ "$FAILED_VERSION" =~ ^[0-9]+$ && "$FAILED_VERSION" -gt 1 ]]
-          current=$(aws lambda get-alias --function-name growit-server --name prod --query FunctionVersion --output text)
-          [[ "$current" == "$FAILED_VERSION" ]]
-          previous=$((current - 1))
-          description=$(aws lambda get-function --function-name growit-server --qualifier "$previous" \
-            --query Configuration.Description --output text)
-          [[ "$description" == "main b38097701bf98f13b1e77f7f021f74b9dfcf3a04" ]]
-          aws lambda update-alias --function-name growit-server --name prod \
-            --function-version "$previous" --query FunctionVersion --output text
-      - name: Check existing Growit API
-        run: curl --fail --retry 6 --retry-all-errors --retry-delay 5 --max-time 25 'https://api.grow-it.me/actuator/health'
+          aws lambda get-function --function-name growit-server --qualifier "$CANDIDATE" \
+            --query 'Configuration.{Version:Version,State:State,StateReasonCode:StateReasonCode,Memory:MemorySize,Timeout:Timeout,Architecture:Architectures,ImageConfig:ImageConfigResponse.ImageConfig}'
+      - name: Read runtime error categories
+        continue-on-error: true
+        run: |
+          aws logs filter-log-events --log-group-name /aws/lambda/growit-server \
+            --start-time "$(( $(date +%s) * 1000 - 1800000 ))" --max-items 1000 --query 'events[].message' --output text |
+          grep -Eio 'Runtime\.[A-Za-z]+|InvalidEntrypoint|exec format error|permission denied|OOMKilled|OutOfMemoryError|Init Duration: [0-9.]+ ms|Flyway[A-Za-z]+Exception|PSQLException|Cannot find module|Module did not self-register|signal: killed|error while loading shared libraries|operation timed out|role .* does not exist|password authentication failed|no pg_hba.conf entry' | sort | uniq -c || true
+      - name: Invoke the isolated candidate health route
+        continue-on-error: true
+        run: |
+          cat > candidate.json <<'JSON'
+          {"version":"2.0","routeKey":"GET /actuator/health/liveness","rawPath":"/actuator/health/liveness","rawQueryString":"","headers":{"host":"api.grow-it.me","accept":"application/json"},"requestContext":{"domainName":"api.grow-it.me","http":{"method":"GET","path":"/actuator/health/liveness","protocol":"HTTP/1.1","sourceIp":"127.0.0.1"},"stage":"$default"},"isBase64Encoded":false}
+          JSON
+          aws lambda invoke --function-name growit-server --qualifier "$CANDIDATE" \
+            --cli-read-timeout 45 --log-type Tail --payload fileb://candidate.json candidate-output.json > candidate-meta.json
+          jq '{StatusCode, FunctionError, ExecutedVersion}' candidate-meta.json
+          jq '{statusCode,errorType}' candidate-output.json
+          jq -r .LogResult candidate-meta.json | base64 --decode |
+          grep -Eio 'Runtime\.[A-Za-z]+|InvalidEntrypoint|exec format error|permission denied|OutOfMemoryError|Flyway[A-Za-z]+Exception|PSQLException|Cannot find module|signal: killed|operation timed out' | sort | uniq -c || true
