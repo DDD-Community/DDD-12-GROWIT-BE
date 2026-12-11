@@ -6,18 +6,26 @@ const expiry = "(now() + make_interval(secs => $4::double precision))";
 
 export function createPostgresStore() {
   const jdbc = process.env.SPRING_DATASOURCE_URL;
-  const connectionString = process.env.RECAP_DATABASE_URL || jdbc?.replace(/^jdbc:/, "");
+  const explicitUrl = process.env.RECAP_DATABASE_URL;
+  const connectionString = explicitUrl || jdbc?.replace(/^jdbc:/, "");
   if (!connectionString?.startsWith("postgresql://")) return null;
 
+  const url = new URL(connectionString);
+  if (!explicitUrl) {
+    const user = process.env.SPRING_DATASOURCE_USERNAME;
+    const password = process.env.SPRING_DATASOURCE_PASSWORD;
+    if (!user || !password) return null;
+    // pg parses connectionString after the other Pool options. Put the JDBC
+    // credentials in that URL so its empty user/password cannot override them.
+    url.username = encodeURIComponent(user);
+    url.password = encodeURIComponent(password);
+  }
+
   const pool = new pg.Pool({
-    connectionString,
-    ...(process.env.RECAP_RDS_CA && new URL(connectionString).hostname.endsWith(".rds.amazonaws.com")
+    connectionString: url.href,
+    ...(process.env.RECAP_RDS_CA && url.hostname.endsWith(".rds.amazonaws.com")
       ? { ssl: { ca: readFileSync(process.env.RECAP_RDS_CA, "utf8") } }
       : {}),
-    ...(process.env.RECAP_DATABASE_URL ? {} : {
-      user: process.env.SPRING_DATASOURCE_USERNAME,
-      password: process.env.SPRING_DATASOURCE_PASSWORD,
-    }),
     connectionTimeoutMillis: 3000,
     idleTimeoutMillis: 10000,
     max: 2,
