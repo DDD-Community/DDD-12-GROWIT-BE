@@ -1,0 +1,22 @@
+name: Deliver Recap notifications
+
+on:
+  schedule:
+    - cron: '4-59/5 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      RECAP_CRON_SECRET: ${{ secrets.RECAP_CRON_SECRET }}
+    steps:
+      - name: Check pending Recap notifications
+        if: env.RECAP_CRON_SECRET != ''
+        run: |
+          curl --fail --silent --show-error --max-time 28 \
+            -H "Authorization: Bearer $RECAP_CRON_SECRET" \
+            'https://api.grow-it.me/externals/recap/push?check=1'
