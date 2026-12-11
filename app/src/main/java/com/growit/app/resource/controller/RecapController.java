@@ -114,7 +114,9 @@ public class RecapController {
           ResponseEntity.status(result.statusCode())
               .header("Cache-Control", "no-store")
               .header("Access-Control-Expose-Headers", "X-Total, Content-Range");
-      for (String name : List.of("Content-Type", "Content-Range", "X-Total", "Allow", "Location", "Referrer-Policy")) {
+      for (String name :
+          List.of(
+              "Content-Type", "Content-Range", "X-Total", "Allow", "Location", "Referrer-Policy")) {
         result.headers().firstValue(name).ifPresent(value -> response.header(name, value));
       }
       if (integration) {
