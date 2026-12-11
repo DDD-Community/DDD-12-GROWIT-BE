@@ -66,7 +66,7 @@ public class RecapController {
     if (recapProcess != null) recapProcess.destroy();
   }
 
-  @RequestMapping("/{endpoint:room|video|push|track|link|health}")
+  @RequestMapping("/{endpoint:room|video|push|track|link|shot|health}")
   public ResponseEntity<byte[]> forward(@PathVariable String endpoint, HttpServletRequest request) {
     return forwardPath("/api/" + endpoint, request, false);
   }
