@@ -1,4 +1,5 @@
 import http from "node:http";
+import { googleRoute } from "./oauth/handler.js";
 import room from "./api/room.js";
 import video from "./api/video.js";
 import push from "./api/push.js";
@@ -16,7 +17,10 @@ const routes = new Map([
 
 http.createServer(async (request, response) => {
   try {
-    const pathname = new URL(request.url, "http://localhost").pathname;
+    const url = new URL(request.url, "http://localhost");
+    const pathname = url.pathname;
+    const google = pathname.match(/^\/externals\/recap\/integrations\/(youtube|calendar)\/([a-z]+)$/);
+    if (google) return await googleRoute(request, response, url, google[1], google[2]);
     if (request.method === "GET" && pathname === "/api/health") {
       const roomReady = storeMode === "local" || await databaseReady();
       const { base, auth } = env();

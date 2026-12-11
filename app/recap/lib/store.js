@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const db = createPostgresStore();
+export const oauthDatabase = db;
 
 export const storeMode = db ? "postgres" : process.env.RECAP_REQUIRE_DATABASE === "1" ? "missing" : "local";
 export async function databaseReady() {

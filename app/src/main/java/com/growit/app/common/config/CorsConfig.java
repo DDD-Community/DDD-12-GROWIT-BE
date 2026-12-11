@@ -10,6 +10,13 @@ public class CorsConfig implements WebMvcConfigurer {
   @Override
   public void addCorsMappings(CorsRegistry registry) {
     registry
+        .addMapping("/externals/recap/integrations/**")
+        .allowedOrigins("https://grow-it.me", "https://dev.grow-it.me")
+        .allowedMethods("GET", "POST")
+        .allowedHeaders("Content-Type")
+        .allowCredentials(true)
+        .maxAge(3600);
+    registry
         .addMapping("/**") // 모든 API 경로에 대해
         .allowedOrigins("*") // 허용할 프론트 주소, 우선 전체 허용
         .allowedMethods("*") // 허용할 메서드

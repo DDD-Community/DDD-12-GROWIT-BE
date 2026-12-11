@@ -116,6 +116,21 @@ export function createPostgresStore() {
       const { rowCount } = await write(key, "", value, ex, nx);
       return rowCount ? "OK" : null;
     },
+    async takeOwned(key, owner) {
+      const { rows } = await query(
+        `DELETE FROM recap_storage WHERE entry_key = $1 AND field = ''
+         AND value->>'owner' = $2 AND ${live} RETURNING value`,
+        [key, owner],
+      );
+      return rows[0]?.value;
+    },
+    async compareReplace(key, previous, value) {
+      await query(
+        `UPDATE recap_storage SET value = $3::jsonb WHERE entry_key = $1 AND field = ''
+         AND value = $2::jsonb AND ${live}`,
+        [key, JSON.stringify(previous), JSON.stringify(value)],
+      );
+    },
     del: (key) => query("DELETE FROM recap_storage WHERE entry_key = $1", [key]),
     hget: read,
     async hgetall(key) {

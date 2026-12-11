@@ -68,6 +68,17 @@ public class RecapController {
 
   @RequestMapping("/{endpoint:room|video|push|track|link|health}")
   public ResponseEntity<byte[]> forward(@PathVariable String endpoint, HttpServletRequest request) {
+    return forwardPath("/api/" + endpoint, request, false);
+  }
+
+  @RequestMapping("/integrations/{provider:youtube|calendar}/{action:[a-z]+}")
+  public ResponseEntity<byte[]> integration(
+      @PathVariable String provider, @PathVariable String action, HttpServletRequest request) {
+    return forwardPath("/externals/recap/integrations/" + provider + "/" + action, request, true);
+  }
+
+  private ResponseEntity<byte[]> forwardPath(
+      String upstreamPath, HttpServletRequest request, boolean integration) {
     try {
       byte[] body = request.getInputStream().readNBytes(MAX_REQUEST_BYTES + 1);
       if (body.length > MAX_REQUEST_BYTES) {
@@ -76,7 +87,7 @@ public class RecapController {
 
       startRecapIfNecessary();
       String query = request.getQueryString();
-      String path = "/api/" + endpoint + (query == null ? "" : "?" + query);
+      String path = upstreamPath + (query == null ? "" : "?" + query);
       HttpRequest.Builder upstream =
           HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + recapPort + path))
               .timeout(Duration.ofSeconds(27))
@@ -86,7 +97,13 @@ public class RecapController {
         String value = request.getHeader(name);
         if (value != null) upstream.header(name, value);
       }
-      if ("push".equals(endpoint) && "GET".equals(request.getMethod())) {
+      if (integration) {
+        for (String name : List.of("Origin", "Cookie")) {
+          String value = request.getHeader(name);
+          if (value != null) upstream.header(name, value);
+        }
+      }
+      if ("/api/push".equals(upstreamPath) && "GET".equals(request.getMethod())) {
         String authorization = request.getHeader("Authorization");
         if (authorization != null) upstream.header("Authorization", authorization);
       }
@@ -97,8 +114,13 @@ public class RecapController {
           ResponseEntity.status(result.statusCode())
               .header("Cache-Control", "no-store")
               .header("Access-Control-Expose-Headers", "X-Total, Content-Range");
-      for (String name : List.of("Content-Type", "Content-Range", "X-Total", "Allow")) {
+      for (String name : List.of("Content-Type", "Content-Range", "X-Total", "Allow", "Location", "Referrer-Policy")) {
         result.headers().firstValue(name).ifPresent(value -> response.header(name, value));
+      }
+      if (integration) {
+        for (String value : result.headers().allValues("Set-Cookie")) {
+          response.header("Set-Cookie", value);
+        }
       }
       return response.body(result.body());
     } catch (IllegalArgumentException error) {
