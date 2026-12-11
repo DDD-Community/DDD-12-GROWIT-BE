@@ -30,10 +30,20 @@ test("room credentials, renderer proxy and browser push are wired to the service
   await new Promise((resolve) => portHolder.close(resolve));
   const vapid = generateVapid();
   const db = process.env.RECAP_TEST_DATABASE_URL;
+  const jdbc = db && new URL(db);
+  const jdbcUser = jdbc && decodeURIComponent(jdbc.username);
+  const jdbcPassword = jdbc && (decodeURIComponent(jdbc.password) || "local-fixture-password");
+  if (jdbc) {
+    jdbc.username = "";
+    jdbc.password = "";
+  }
   const env = {
     ...process.env,
     RECAP_REQUIRE_DATABASE: db ? "1" : "0",
-    RECAP_DATABASE_URL: db || "",
+    RECAP_DATABASE_URL: "",
+    SPRING_DATASOURCE_URL: jdbc ? "jdbc:" + jdbc.href : "",
+    SPRING_DATASOURCE_USERNAME: jdbcUser || "",
+    SPRING_DATASOURCE_PASSWORD: jdbcPassword || "",
     RECAP_DEV_STORE_FILE: path.join(tmp, "store.json"),
     RECAP_PORT: String(port),
     RECAP_PUBLIC_API_ORIGIN: "https://api.grow-it.me",
