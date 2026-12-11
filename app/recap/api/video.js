@@ -1,0 +1,154 @@
+// 그로롱 릴스(영상) 만들기: 브라우저 대신 준석님 영상 서버를 불러 주는 중계예요.
+// 서버 주소와 팀 로그인은 환경 변수에만 있어요(VIDEO_API_BASE, VIDEO_API_AUTH). 브라우저에는 절대 보내지 않아요.
+//   POST /api/video            { name, recap, photos:[data URL], months, stories, word, weather, next, answers:[{label,value}], bgmTrack:{title,artist}, cards:[{month,label,value}], saju, showPhotos } → { id, ownerToken }
+//   DELETE /api/video          { id, ownerToken } → 옛 영상 지우기(다시 만든 뒤 안 쓰는 영상). ownerToken 은 만든 기기에만 남아 있어서, 방 친구가 영상 번호를 알아도 못 지워요
+//   GET  /api/video?id=…       → 만드는 단계(stage)와 결과 글
+//   GET  /api/video?id=…&part=n → 완성 MP4 를 3.5MB 조각으로(Vercel 응답 크기 한도 4.5MB 때문에 나눠 받아요)
+//   GET  /api/video?id=…&part=n&file=bgm → 영상에 깐 곡 전체(mp3)를 같은 방식으로. 스토리 BGM 을 처음부터 끝까지 한 곡으로 틀 때 써요
+//        (영상 서버에 /api/v1/videos/{id}/bgm 이 있어야 해요. 없으면 404 → 앱은 영상 소리로 대신해요)
+// 영상 BGM이 유튜브 원곡이라 내부 확인용이에요. 받은 영상은 저장하지 않고 그대로 넘겨요.
+import { readJson, send, allow, query, clientIp, clip } from "../lib/http.js";
+import { bump, peek, StoreMissingError } from "../lib/store.js";
+import { cleanAnswers, REELS_PER_DAY } from "../public/js/video-input.js";
+import { MAX_PHOTOS } from "../public/js/photo-sum.js";
+import { flushPush } from "./push.js";
+import { ID_RE, CHUNK, env, fortuneOf, pickStatus, sliceRange, upstream, pipePart } from "../lib/video.js";
+export { ID_RE, CHUNK, fortuneOf, pickStatus, sliceRange };
+
+export const RECAP_RE = /^https:\/\/(open\.spotify\.com|spotify\.link|(music\.|www\.|m\.)?youtube\.com|youtu\.be)\//;
+const MIN_PHOTOS = 3, MAX_PHOTO_BYTES = 3 * 1024 * 1024; // 최대 장수는 앱과 같은 MAX_PHOTOS(public/js/photo-sum.js)
+const MAX_BODY = 4_400_000; // Vercel 요청 한도(4.5MB) 안쪽
+const PER_DAY = REELS_PER_DAY; // 한 사람(IP)이 하루에 만들 수 있는 영상 수. 준석님 PC의 AI 구독으로 돌아서 막아 둬요
+
+// 앱이 보낸 값을 영상 서버가 받는 칸으로 바꿔요. 잘못된 값이면 { error }
+export function toForm(body) {
+  if (!body || typeof body !== "object") return { error: "보낸 내용을 읽지 못했어요." };
+  const name = clip(body.name, 20) || "나";
+  const photos = Array.isArray(body.photos) ? body.photos : [];
+  if (photos.length < MIN_PHOTOS || photos.length > MAX_PHOTOS) return { error: `사진은 ${MIN_PHOTOS}~${MAX_PHOTOS}장이 필요해요.` };
+  const blobs = [];
+  for (const p of photos) {
+    const m = typeof p === "string" && p.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return { error: "사진은 JPEG만 보낼 수 있어요." };
+    const buf = Buffer.from(m[1], "base64");
+    if (!buf.length || buf.length > MAX_PHOTO_BYTES) return { error: "사진 한 장이 너무 커요." };
+    blobs.push(buf);
+  }
+  const recap = typeof body.recap === "string" ? body.recap.trim() : "";
+  if (recap && (!RECAP_RE.test(recap) || recap.length > 500)) return { error: "리캡 링크를 알아보지 못했어요." };
+  const list = (v) => (Array.isArray(v) ? v.slice(0, blobs.length) : []);
+  const months = blobs.map((_, i) => { const n = Number(list(body.months)[i]); return Number.isInteger(n) && n >= 1 && n <= 12 ? n : null; });
+  const stories = blobs.map((_, i) => clip(list(body.stories)[i], 40));
+
+  const form = new FormData();
+  form.append("name", name);
+  form.append("count", String(blobs.length));
+  blobs.forEach((b, i) => form.append(`photo_${i}`, new Blob([b], { type: "image/jpeg" }), `photo_${i}.jpg`));
+  if (recap) form.append("recap", recap);
+  if (months.some((x) => x !== null)) form.append("months", JSON.stringify(months));
+  if (stories.some(Boolean)) form.append("stories", JSON.stringify(stories));
+  for (const k of ["word", "weather", "next"]) { const v = clip(body[k], 80); if (v) form.append(k, v); }
+  // 그 밖의 답(5개 질문 등) { label, value } 목록. 영상 서버가 이 칸을 읽기 전까지는 그냥 무시돼요
+  const answers = cleanAnswers(body.answers);
+  if (answers.length) form.append("answers", JSON.stringify(answers));
+  // 사진 없는 달에 끼울 글 카드 [{ month(1~12|null), label, value }]. 영상 서버가 글 카드로 그려 주기 전까지는 무시돼요
+  const cards = (Array.isArray(body.cards) ? body.cards : []).slice(0, 12).map((c) => {
+    const m = Number(c && c.month);
+    return { month: Number.isInteger(m) && m >= 1 && m <= 12 ? m : null, label: clip(c && c.label, 20), value: clip(c && c.value, 80) };
+  }).filter((c) => c.label && c.value);
+  if (cards.length) form.append("cards", JSON.stringify(cards));
+  // 사용자가 고른 BGM 곡 { title, artist }. 영상 서버가 리캡 곡 목록에서 이 곡을 먼저 받게(아직은 무시돼요)
+  const bt = body.bgmTrack && typeof body.bgmTrack === "object" ? { title: clip(body.bgmTrack.title, 80), artist: clip(body.bgmTrack.artist, 40) } : null;
+  if (bt && bt.title) form.append("bgmTrack", JSON.stringify(bt));
+  // 사주 여덟 글자 한 줄(생일은 앱이 보내지 않아요). 영상 서버 AI가 2027 운세를 써요. 한글·한자·괄호·가운뎃점만 받아요
+  const saju = clip(body.saju, 120);
+  if (saju && /^[가-힣\u4e00-\u9fff()·\s]+$/u.test(saju)) form.append("saju", saju);
+  // 실제 사진 → 그로롱 재연(영상 서버 #29). 사용자가 켰을 때(true)만 보내요. 안 보내면 그림만 나와요
+  if (body.showPhotos === true) form.append("showPhotos", "true");
+  return { form, count: blobs.length };
+}
+
+// 영상 하나의 단계만 물어요(웹 푸시가 완성을 확인할 때 써요). "ready" | "failed" | "gone"(없음) | 그 밖의 단계 | null(물어보지 못함)
+export async function videoStage(id) {
+  const { base, auth } = env();
+  if (!base || !auth || !ID_RE.test(id || "")) return null;
+  const u = await upstream(`/api/v1/videos/${id}`);
+  if (!u.r) return null;
+  if (u.r.status === 404) return "gone";
+  if (!u.r.ok) return null;
+  const st = await u.r.json().catch(() => ({}));
+  return typeof st.stage === "string" ? st.stage : null;
+}
+// 영상 서버가 완성 때 불러 줄 주소(준석님 서버가 callback 칸을 읽게 되면). 내 컴퓨터(localhost)에서는 못 부르니 안 보내요
+export function callbackUrl() {
+  const origin = process.env.RECAP_PUBLIC_API_ORIGIN;
+  if (!origin) return "";
+  const url = new URL("/externals/recap/push", origin);
+  return url.protocol === "https:" ? url.href + "?done=" : "";
+}
+
+const DOWN = "영상 서버에 잠시 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
+export const TOKEN_RE = /^[\x21-\x7e]{8,200}$/; // 영상 서버가 정한 모양을 몰라서 넓게: 공백 없는 글자 8~200자
+// 영상 서버 DELETE 응답 → 앱에 돌려줄 값. 404(이미 없음)도 지운 것으로 봐요.
+//   409 = 아직 만드는 중(끝난 뒤 다시) · 500 = 파일 정리 실패(한 번 더 부르면 정리되고 404) · 403 = 토큰이 없거나 틀림(다시 해도 안 돼요)
+export function deleteResult(status) {
+  if (status === 200 || status === 404) return { status: 200, body: { deleted: true } };
+  if (status === 403) return { status: 403, body: { error: "이 영상을 지울 수 있는 기기가 아니에요.", code: "token" } };
+  if (status === 409) return { status: 409, body: { error: "영상을 아직 만드는 중이에요. 끝난 뒤 다시 지워요.", code: "busy" } };
+  return { status: 502, body: { error: `영상을 지우지 못했어요 (${status}).`, code: "retry" } };
+}
+
+export default async function handler(req, res) {
+  if (!allow(req, res, ["GET", "POST", "DELETE"])) return;
+  // 오늘 만든 수(만들기 버튼의 n/10). 영상 서버가 꺼져 있어도 알려 줘요. 세는 단위는 만들 때와 같은 IP · 24시간이에요
+  if (req.method === "GET" && query(req).quota !== undefined) {
+    try { return send(res, 200, { used: Math.min(await peek("video:" + clientIp(req)), PER_DAY), max: PER_DAY }); }
+    catch { return send(res, 200, { used: null, max: PER_DAY }); }
+  }
+  const { base, auth } = env();
+  if (!base || !auth) return send(res, 503, { error: "영상 서버가 아직 연결되지 않았어요.", code: "off" });
+  const code = process.env.VIDEO_TEAM_CODE; // 넣어 두면 팀 코드를 아는 사람만 만들 수 있어요
+  if (code && req.headers["x-team-code"] !== code) return send(res, 403, { error: "팀 코드가 필요해요.", code: "team" });
+
+  if (req.method === "POST") {
+    try { if ((await bump("video:" + clientIp(req))) > PER_DAY) return send(res, 429, { error: `영상은 하루 ${PER_DAY}번까지 만들 수 있어요. 내일 다시 해 주세요.` }); }
+    catch (e) { if (e instanceof StoreMissingError) return send(res, 503, { error: e.message }); throw e; } // 저장소가 없으면 횟수 제한 없이 만들 수 있으니 막아요
+    const out = toForm(await readJson(req, MAX_BODY));
+    if (out.error) return send(res, 400, { error: out.error });
+    const cb = callbackUrl();
+    if (cb) out.form.append("callback", cb); // 완성되면 영상 서버가 cb + 영상 번호로 POST 해 줘요(growit-recap src/lib/callback.ts)
+    const u = await upstream("/api/v1/videos", { method: "POST", body: out.form }, 23000);
+    if (u.down) return send(res, 503, { error: DOWN, code: "down" });
+    if (u.fail) return send(res, 502, { error: u.fail });
+    const data = await u.r.json().catch(() => ({}));
+    if (!u.r.ok || !ID_RE.test(String(data.id || ""))) return send(res, 502, { error: (data && data.error) || `영상 만들기 요청이 거절됐어요 (${u.r.status}).` });
+    return send(res, 202, { id: String(data.id), ...(typeof data.ownerToken === "string" && TOKEN_RE.test(data.ownerToken) ? { ownerToken: data.ownerToken } : {}) });
+  }
+
+  if (req.method === "DELETE") {
+    const body = (await readJson(req, 4096)) || {};
+    const id = String(body.id || ""), token = typeof body.ownerToken === "string" ? body.ownerToken : "";
+    if (!ID_RE.test(id)) return send(res, 400, { error: "영상 번호가 올바르지 않아요." });
+    if (!TOKEN_RE.test(token)) return send(res, 400, { error: "지울 수 있는 값이 없어요.", code: "token" });
+    try { if ((await bump("vdel:" + clientIp(req), 3600)) > 60) return send(res, 429, { error: "잠시 뒤 다시 해 주세요." }); }
+    catch (e) { if (e instanceof StoreMissingError) return send(res, 503, { error: e.message }); throw e; } // 저장소가 없으면 횟수 제한 없이 만들 수 있으니 막아요
+    const u = await upstream(`/api/v1/videos/${id}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ownerToken: token }) });
+    if (u.down) return send(res, 503, { error: DOWN, code: "down" });
+    if (u.fail) return send(res, 502, { error: u.fail });
+    const out = deleteResult(u.r.status);
+    return send(res, out.status, out.body);
+  }
+
+  const q = query(req);
+  if (!ID_RE.test(q.id || "")) return send(res, 400, { error: "영상 번호가 올바르지 않아요." });
+  if (q.part === undefined) {
+    const u = await upstream(`/api/v1/videos/${q.id}`);
+    if (u.down) return send(res, 503, { error: DOWN, code: "down" });
+    if (u.fail) return send(res, 502, { error: u.fail });
+    if (u.r.status === 404) return send(res, 404, { error: "영상을 찾지 못했어요. 영상 서버가 다시 켜졌다면 새로 만들어 주세요." });
+    const st = pickStatus(await u.r.json().catch(() => ({})));
+    if (st.stage === "ready") await flushPush(q.id).catch(() => {}); // 기다리던 기기가 있으면 푸시(한 번만)
+    return send(res, u.r.ok ? 200 : 502, st);
+  }
+  return pipePart(res, q.id, Number(q.part), q.file === "bgm" ? "bgm" : "");
+}

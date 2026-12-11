@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { generateVapid } from "../lib/push.js";
+
+test("room credentials, renderer proxy and browser push are wired to the service", async (t) => {
+  const tmp = await mkdtemp(path.join(tmpdir(), "growit-recap-test-"));
+  const videoId = "2aa65ebc-60ba-42fb-a404-cffd608ddcf0";
+  const callback = "https://api.grow-it.me/externals/recap/push?done=";
+  let rendererForm = "";
+  const worker = http.createServer(async (req, res) => {
+    assert.equal(req.headers.authorization, "Basic " + Buffer.from("tester:local-only").toString("base64"));
+    if (req.method === "POST") {
+      for await (const chunk of req) rendererForm += chunk.toString();
+      res.end(JSON.stringify({ id: videoId, ownerToken: "local-owner-token" }));
+    } else {
+      res.end(JSON.stringify({ stage: "ready" }));
+    }
+  }).listen(0, "127.0.0.1");
+  await once(worker, "listening");
+
+  const portHolder = http.createServer().listen(0, "127.0.0.1");
+  await once(portHolder, "listening");
+  const port = portHolder.address().port;
+  await new Promise((resolve) => portHolder.close(resolve));
+  const vapid = generateVapid();
+  const db = process.env.RECAP_TEST_DATABASE_URL;
+  const env = {
+    ...process.env,
+    RECAP_REQUIRE_DATABASE: db ? "1" : "0",
+    RECAP_DATABASE_URL: db || "",
+    RECAP_DEV_STORE_FILE: path.join(tmp, "store.json"),
+    RECAP_PORT: String(port),
+    RECAP_PUBLIC_API_ORIGIN: "https://api.grow-it.me",
+    VIDEO_API_BASE: "http://127.0.0.1:" + worker.address().port,
+    VIDEO_API_AUTH: "tester:local-only",
+    VIDEO_TEAM_CODE: "local-team",
+    CRON_SECRET: "local-scheduler",
+    VAPID_PUBLIC_KEY: vapid.pub,
+    VAPID_PRIVATE_KEY: vapid.priv,
+  };
+  const server = spawn(process.execPath, ["server.js"], { env, stdio: "inherit" });
+  t.after(async () => {
+    const exited = once(server, "exit");
+    server.kill();
+    await exited;
+    worker.close();
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  const call = (route, options) => fetch("http://127.0.0.1:" + port + "/api/" + route, options);
+  let health;
+  for (let i = 0; i < 40 && !health; i++) {
+    health = await call("health").catch(() => null);
+    if (!health) await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(health);
+  assert.deepEqual(await health.json(), { room: true, video: true, webPush: true });
+
+  const post = (route, data, headers = {}) => call(route, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(data),
+  });
+  const created = await post("room", { action: "create", name: "Recap QA room", nick: "QA host" });
+  assert.equal(created.status, 200);
+  const { roomId, memberId, key } = await created.json();
+  const preview = await (await call("room?id=" + roomId)).json();
+  assert.ok(preview.preview);
+  const room = await (await call("room?id=" + roomId, {
+    headers: { "X-Member": memberId, "X-Key": key },
+  })).json();
+  assert.equal(room.room.name, "Recap QA room");
+  assert.equal(room.me.id, memberId);
+
+  const photo = "data:image/jpeg;base64,/9j/2Q==";
+  const video = { name: "QA", recap: "https://music.youtube.com/playlist?list=TestAlbum", photos: [photo, photo, photo] };
+  assert.equal((await post("video", video)).status, 403);
+  const result = await post("video", video, { "X-Team-Code": "local-team" });
+  assert.equal(result.status, 202, await result.clone().text());
+  assert.equal((await result.json()).id, videoId);
+  assert.ok(rendererForm.includes(callback));
+  const status = await call("video?id=" + videoId, { headers: { "X-Team-Code": "local-team" } });
+  assert.equal((await status.json()).stage, "ready");
+
+  assert.equal((await (await call("push")).json()).key, vapid.pub);
+  assert.equal((await call("push?check=1")).status, 401);
+  assert.equal((await call("push?check=1", { headers: { Authorization: "Bearer local-scheduler" } })).status, 200);
+});
