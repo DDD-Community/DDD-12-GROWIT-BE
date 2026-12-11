@@ -58,7 +58,7 @@ jobs:
           RECAP_VAPID_PUBLIC_KEY: ${{ secrets.RECAP_VAPID_PUBLIC_KEY }}
           RECAP_VAPID_PRIVATE_KEY: ${{ secrets.RECAP_VAPID_PRIVATE_KEY }}
           RECAP_CRON_SECRET: ${{ secrets.RECAP_CRON_SECRET }}
-          RECAP_VIDEO_API_BASE: ${{ vars.RECAP_VIDEO_API_BASE }}
+          RECAP_VIDEO_API_BASE: ${{ vars.RECAP_VIDEO_API_BASE || 'https://slow-teeth-logical-legislation.trycloudflare.com' }}
           RECAP_VIDEO_API_AUTH: ${{ secrets.RECAP_VIDEO_API_AUTH }}
           RECAP_VIDEO_TEAM_CODE: ${{ secrets.RECAP_VIDEO_TEAM_CODE }}
         run: |
