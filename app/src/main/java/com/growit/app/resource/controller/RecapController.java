@@ -32,8 +32,7 @@ public class RecapController {
   }
 
   @RequestMapping("/{endpoint:room|video|push|track|link|health}")
-  public ResponseEntity<byte[]> forward(
-      @PathVariable String endpoint, HttpServletRequest request) {
+  public ResponseEntity<byte[]> forward(@PathVariable String endpoint, HttpServletRequest request) {
     try {
       byte[] body = request.getInputStream().readNBytes(MAX_REQUEST_BYTES + 1);
       if (body.length > MAX_REQUEST_BYTES) {
