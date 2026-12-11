@@ -54,19 +54,39 @@ jobs:
             --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" --push ./app
           echo "IMAGE_URI=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_ENV"
       - name: Capture current development image
+        env:
+          RECAP_VAPID_PUBLIC_KEY: ${{ secrets.RECAP_VAPID_PUBLIC_KEY }}
+          RECAP_VAPID_PRIVATE_KEY: ${{ secrets.RECAP_VAPID_PRIVATE_KEY }}
+          RECAP_CRON_SECRET: ${{ secrets.RECAP_CRON_SECRET }}
+          RECAP_VIDEO_API_BASE: ${{ vars.RECAP_VIDEO_API_BASE || 'https://slow-teeth-logical-legislation.trycloudflare.com' }}
+          RECAP_VIDEO_API_AUTH: ${{ secrets.RECAP_VIDEO_API_AUTH }}
+          RECAP_VIDEO_TEAM_CODE: ${{ secrets.RECAP_VIDEO_TEAM_CODE }}
         run: |
+          umask 077
           DEV_IMAGE_URI=$(aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --query 'Code.ImageUri' --output text)
           echo "DEV_IMAGE_URI=$DEV_IMAGE_URI" >> "$GITHUB_ENV"
           aws lambda get-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
             --query 'Environment.Variables' > lambda-env.json
-          jq --arg url "$PROD_DATABASE_URL" '{Variables: (. + {SPRING_DATASOURCE_URL: $url})}' lambda-env.json > prod-env.json
+          jq --arg url "$PROD_DATABASE_URL" '{
+            Variables: (. + ({
+              SPRING_DATASOURCE_URL: $url,
+              RECAP_PUBLIC_API_ORIGIN: env.API_URL,
+              VAPID_SUBJECT: "https://grow-it.me",
+              VAPID_PUBLIC_KEY: env.RECAP_VAPID_PUBLIC_KEY,
+              VAPID_PRIVATE_KEY: env.RECAP_VAPID_PRIVATE_KEY,
+              CRON_SECRET: env.RECAP_CRON_SECRET,
+              VIDEO_API_BASE: env.RECAP_VIDEO_API_BASE,
+              VIDEO_API_AUTH: env.RECAP_VIDEO_API_AUTH,
+              VIDEO_TEAM_CODE: env.RECAP_VIDEO_TEAM_CODE
+            } | with_entries(select(.value != null and .value != ""))))
+          }' lambda-env.json > prod-env.json
           jq --arg url "$DEV_DATABASE_URL" '{Variables: (. + {SPRING_DATASOURCE_URL: $url})}' lambda-env.json > dev-env.json
       - name: Publish production version and update alias
         run: |
           aws lambda update-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
-            --environment file://prod-env.json
+            --environment file://prod-env.json --query 'LastUpdateStatus' --output text
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
           aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$IMAGE_URI"
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
@@ -84,9 +104,11 @@ jobs:
         run: |
           aws lambda update-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
-            --environment file://dev-env.json
+            --environment file://dev-env.json --query 'LastUpdateStatus' --output text
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
           aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$DEV_IMAGE_URI"
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
       - name: Verify API
-        run: curl --fail --retry 5 --retry-delay 10 "$API_URL/actuator/health"
+        run: |
+          curl --fail --retry 5 --retry-delay 10 "$API_URL/actuator/health"
+          curl --fail --retry 5 --retry-all-errors --retry-delay 10 "$API_URL/externals/recap/health" | jq -e '.room == true'

@@ -1,0 +1,41 @@
+// Recap 공개 알림: 방장이 정한 시간이 되거나 「지금 공개」를 누르면, 알림을 켜 둔 방 친구들 기기에 웹 푸시를 보내요.
+// 푸시에는 내용을 싣지 않아요(lib/push.js). 대신 보낼 글을 기기 주소의 해시로 잠깐 맡겨 두고,
+// 서비스 워커(public/sw.js)가 깨어나면 /api/push?note=<해시> 로 받아 가서 띄워요(받으면 바로 지워요).
+import crypto from "node:crypto";
+import { getRoom, putRoom, hall, hdel, pushPut, revealDel, bump } from "./store.js";
+import { pushOn, sendPush, okSubscription } from "./push.js";
+
+export const noteKey = (endpoint) => "note:" + crypto.createHash("sha256").update(String(endpoint)).digest("hex");
+export const NOTE_RE = /^[0-9a-f]{64}$/;
+
+/** 공개 알림 글. count = 올린 사람 수 */
+export function revealNote(room, count) {
+  return {
+    title: `「${room.name}」 Recap이 공개됐어요 🎬`,
+    body: count ? `방 친구 ${count}명의 Recap이 한꺼번에 열렸어요. 지금 같이 봐요!` : "방장이 Recap을 공개했어요. 내 Recap을 올리고 같이 봐요!",
+    url: `/r/${room.id}?recaps=1`,
+  };
+}
+
+/** 이 방에 공개 알림을 한 번만 보내요. except = 이미 화면을 보고 있는 사람. 보낸 기기 수를 돌려줘요
+ *  · 「한 번만」은 bump(INCR)로 판정해요: 두 사람이 거의 동시에 방을 열어도 먼저 온 한 요청만 보내요
+ *  · 표시를 남길 때는 방을 다시 읽어서, 그 사이 방장이 바꾼 공개 시간 · 설정을 예전 값으로 덮지 않아요 */
+export async function revealPush(room, { except = null, count = 0, now = Date.now() } = {}) {
+  if (room.revealPushedAt) return 0;
+  if ((await bump("revealpush:" + room.id, 7 * 86400)) > 1) return 0;
+  const fresh = (await getRoom(room.id)) || room;
+  await putRoom(room.id, { ...fresh, revealPushedAt: new Date(now).toISOString() });
+  await revealDel(room.id).catch(() => {});
+  if (!pushOn()) return 0;
+  const subs = await hall(room.id, "rpush");
+  const note = revealNote(room, count);
+  let sent = 0;
+  for (const [member, v] of Object.entries(subs || {})) {
+    if (member === except || !v || !okSubscription(v)) continue;
+    await pushPut(noteKey(v.endpoint), note);
+    const r = await sendPush({ endpoint: v.endpoint }, { topic: "reveal" });
+    if (r.gone) await hdel(room.id, "rpush", member).catch(() => {});
+    if (r.ok) sent++;
+  }
+  return sent;
+}

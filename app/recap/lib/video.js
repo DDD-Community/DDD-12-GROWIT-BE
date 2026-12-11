@@ -1,0 +1,102 @@
+// 준석님 영상 서버와 이야기하는 부분. api/video.js(내 영상)와 api/room.js(방 친구가 올린 Recap)가 같이 써요.
+// 서버 주소와 팀 로그인은 환경 변수에만 있어요(VIDEO_API_BASE, VIDEO_API_AUTH). 브라우저에는 절대 보내지 않아요.
+import { send, clip } from "./http.js";
+
+export const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const CHUNK = 3.5 * 1024 * 1024;
+
+// 주소를 붙여 넣을 때 섞인 공백·줄바꿈·끝의 / 는 떼요
+export const env = () => ({ base: (process.env.VIDEO_API_BASE || "").replace(/\s+/g, "").replace(/\/+$/, ""), auth: process.env.VIDEO_API_AUTH || "" });
+// 로그용: 주소에서 호스트 이름만(로그인 정보는 남기지 않아요)
+export const hostOf = (base) => { try { return new URL(base).host; } catch { return `잘못된 주소(${String(base).slice(0, 12)}…)`; } };
+
+// 영상 서버 AI가 쓴 2027 운세(사주 한 줄을 보냈을 때만). 없거나 모양이 다르면 null
+export function fortuneOf(f) {
+  if (!f || typeof f !== "object") return null;
+  const title = clip(f.title, 40), text = clip(f.text, 240);
+  if (!title || !text) return null;
+  const m = Number(f.luckyMonth);
+  return { title, text, luckyMonth: Number.isInteger(m) && m >= 1 && m <= 12 ? m : null, luckyColor: clip(f.luckyColor, 12), tip: clip(f.tip, 60) };
+}
+
+// 상태 응답에서 화면에 필요한 것만 골라요(곡 목록·내부 경로는 빼요)
+// 영상 안 장면 시작 시각(초). 영상 서버가 준 값을 0.1초 단위 · 오름차순 · 20개까지(방에 올릴 때도 20개까지라서). 없거나 이상하면 null → 스토리가 어림해요
+export function chaptersOf(v) {
+  if (!Array.isArray(v)) return null;
+  const out = v.slice(0, 20).map(Number).filter((t) => Number.isFinite(t) && t >= 0 && t < 600).map((t) => Math.round(t * 10) / 10).sort((a, b) => a - b);
+  return out.length > 1 ? out : null;
+}
+
+export function pickStatus(st) {
+  const s = st && typeof st === "object" ? st : {};
+  const r = s.result && typeof s.result === "object" ? s.result : null;
+  const music = s.music && typeof s.music === "object" ? s.music : {};
+  return {
+    stage: typeof s.stage === "string" ? s.stage : "unknown",
+    error: s.error ? String(s.error).slice(0, 200) : null,
+    queue: Number.isFinite(s.queue) ? s.queue : null,
+    scenes: s.scenes && typeof s.scenes === "object" ? { done: s.scenes.done | 0, failed: s.scenes.failed | 0, pending: s.scenes.pending | 0 } : null,
+    chapters: chaptersOf(s.chapters), // 탭 한 번에 영상 안 다음 장면으로(story.js videoStarts)
+    music: { bgm: music.bgm || null, track: music.bgmTrack ? { title: clip(music.bgmTrack.title, 80), artist: clip(music.bgmTrack.artist, 40) } : null, error: music.error ? String(music.error).slice(0, 200) : null },
+    // 영상 서버 #28~#30: 장면마다 그로롱의 한마디(mascotLine) · 음악 한 줄(musicLine) · 코드가 센 사실로 쓴 그로롱의 관찰(observations, 「숫자로 본 2026」)
+    result: r ? {
+      yearLine: clip(r.yearLine, 120), outro: clip(r.outro, 120), musicLine: clip(r.musicLine, 120),
+      observations: (Array.isArray(r.observations) ? r.observations : []).map((x) => clip(x, 120)).filter(Boolean).slice(0, 6),
+      scenes: (Array.isArray(r.scenes) ? r.scenes : []).slice(0, 20).map((x) => ({ month: x.month | 0, line: clip(x.line, 80), action: clip(x.action, 80), mascotLine: clip(x.mascotLine, 80) })),
+      fortune: fortuneOf(r.fortune),
+    } : null,
+  };
+}
+
+// MP4 조각 범위: 영상 서버가 Range 를 지원하면 206, 아니면 전체(200)를 받아 잘라요
+export function sliceRange(part, total) {
+  const start = part * CHUNK;
+  if (!Number.isInteger(part) || part < 0 || (total != null && start >= total)) return null;
+  const end = total != null ? Math.min(total, start + CHUNK) - 1 : start + CHUNK - 1;
+  return { start, end };
+}
+
+export async function upstream(path, init = {}, timeoutMs = 23000) {
+  const { base, auth } = env();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(base + path, { ...init, redirect: "error", signal: ctl.signal, headers: { ...(init.headers || {}), Authorization: "Basic " + Buffer.from(auth).toString("base64") } });
+    if ([502, 503, 530, 1033].includes(r.status)) return { down: true, status: r.status };
+    if (r.status === 401) { console.error("video: upstream 401 (VIDEO_API_AUTH 확인)"); return { fail: "영상 서버 로그인 설정이 맞지 않아요." }; }
+    return { r };
+  } catch (e) {
+    // fetch failed 만으로는 이유를 몰라서, 원인 코드(ENOTFOUND = 주소 오타 · ECONNREFUSED · 인증서 등)와 호스트를 같이 남겨요
+    const c = e && e.cause;
+    console.error("video:", e && e.name === "AbortError" ? "시간 초과" : e && e.message, c ? (c.code || c.message || "") : "", "host=" + hostOf(base));
+    return { down: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 완성 영상(또는 곡 전체)의 한 조각을 응답으로 넘겨요. 3.5MB 씩(Vercel 응답 한도 4.5MB 때문에 나눠요)
+export async function pipePart(res, id, part, file = "") {
+  const DOWN = "영상 서버(준석님 PC)가 지금 꺼져 있거나 주소가 바뀌었어요. 잠시 뒤 다시 해 주세요.";
+  const want = sliceRange(part, null);
+  if (!want) return send(res, 400, { error: "조각 번호가 올바르지 않아요." });
+  const bgm = file === "bgm";
+  const u = await upstream(`/api/v1/videos/${id}/${bgm ? "bgm" : "mp4"}`, { headers: { Range: `bytes=${want.start}-${want.end}` } }, 23000);
+  if (u.down) return send(res, 503, { error: DOWN, code: "down" });
+  if (u.fail) return send(res, 502, { error: u.fail });
+  if (!u.r.ok) return send(res, u.r.status === 404 ? 404 : 502, { error: bgm ? "곡을 받지 못했어요." : "영상을 받지 못했어요." });
+  let buf = Buffer.from(await u.r.arrayBuffer()), total;
+  if (u.r.status === 206) {
+    total = Number(String(u.r.headers.get("content-range") || "").split("/")[1]) || null;
+  } else { // Range 를 무시하고 전체를 줬어요
+    total = buf.length;
+    const r = sliceRange(part, total);
+    if (!r) return send(res, 416, { error: "영상 끝을 지났어요." });
+    buf = buf.subarray(r.start, r.end + 1);
+  }
+  res.statusCode = 200;
+  res.setHeader("Content-Type", bgm ? "audio/mpeg" : "video/mp4");
+  res.setHeader("Cache-Control", "private, no-store");
+  if (total) res.setHeader("X-Total", String(total));
+  res.end(buf);
+}

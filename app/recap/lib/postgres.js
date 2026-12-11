@@ -1,0 +1,122 @@
+import pg from "pg";
+
+const live = "(expires_at IS NULL OR expires_at > now())";
+const expiry = "(now() + make_interval(secs => $4::double precision))";
+
+export function createPostgresStore() {
+  const jdbc = process.env.SPRING_DATASOURCE_URL;
+  const connectionString = process.env.RECAP_DATABASE_URL || jdbc?.replace(/^jdbc:/, "");
+  if (!connectionString?.startsWith("postgresql://")) return null;
+
+  const pool = new pg.Pool({
+    connectionString,
+    ...(process.env.RECAP_DATABASE_URL ? {} : {
+      user: process.env.SPRING_DATASOURCE_USERNAME,
+      password: process.env.SPRING_DATASOURCE_PASSWORD,
+    }),
+    connectionTimeoutMillis: 3000,
+    idleTimeoutMillis: 10000,
+    max: 2,
+  });
+  pool.on("error", (err) => console.error("Recap idle database connection failed:", err.code));
+
+  const query = (sql, args) => pool.query(sql, args);
+  const read = async (key, field) => (
+    await query(`SELECT value FROM recap_storage WHERE entry_key = $1 AND field = $2 AND ${live}`, [key, field])
+  ).rows[0]?.value ?? null;
+
+  const write = (key, field, value, ttl, onlyIfAbsent = false, executor = pool) => executor.query(
+    `INSERT INTO recap_storage AS current (entry_key, field, value, expires_at)
+     VALUES ($1, $2, $3::jsonb, ${expiry})
+     ON CONFLICT (entry_key, field) DO UPDATE SET value = excluded.value,
+       expires_at = CASE WHEN $4 IS NULL AND current.expires_at > now()
+         THEN current.expires_at ELSE excluded.expires_at END${onlyIfAbsent ? " WHERE current.expires_at <= now()" : ""}`,
+    [key, field, JSON.stringify(value), ttl ?? null],
+  );
+
+  const increment = async (key, field, change, ttl = null) => (
+    await query(
+      `INSERT INTO recap_storage AS current (entry_key, field, value, expires_at)
+       VALUES ($1, $2, to_jsonb($3::bigint), ${expiry})
+       ON CONFLICT (entry_key, field) DO UPDATE
+       SET value = to_jsonb($3::bigint + CASE WHEN current.expires_at <= now()
+         THEN 0 ELSE (current.value #>> '{}')::bigint END),
+         expires_at = CASE WHEN current.expires_at <= now()
+         THEN excluded.expires_at ELSE current.expires_at END
+       RETURNING value`,
+      [key, field, change, ttl],
+    )
+  ).rows[0].value;
+
+  return {
+    async ready() {
+      await query("SELECT 1 FROM recap_storage LIMIT 1");
+    },
+    async initializeRoom(roomKey, room, ttl, memberKey, memberId, member, revealKey) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rowCount } = await write(roomKey, "", room, ttl, true, client);
+        if (rowCount) {
+          await write(memberKey, memberId, member, ttl, false, client);
+          if (room.meetAt) await write(revealKey, room.id, room.meetAt, ttl, false, client);
+        }
+        await client.query("COMMIT");
+        return Boolean(rowCount);
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+    get: (key) => read(key, ""),
+    async set(key, value, { ex, nx } = {}) {
+      const { rowCount } = await write(key, "", value, ex, nx);
+      return rowCount ? "OK" : null;
+    },
+    del: (key) => query("DELETE FROM recap_storage WHERE entry_key = $1", [key]),
+    hget: read,
+    async hgetall(key) {
+      const { rows } = await query(`SELECT field, value FROM recap_storage WHERE entry_key = $1 AND ${live}`, [key]);
+      return Object.fromEntries(rows.map(({ field, value }) => [field, value]));
+    },
+    async hlen(key) {
+      const { rows } = await query(`SELECT count(*)::integer AS count FROM recap_storage WHERE entry_key = $1 AND ${live}`, [key]);
+      return rows[0].count;
+    },
+    async hset(key, entries, ttl) {
+      for (const [field, value] of Object.entries(entries)) await write(key, field, value, ttl);
+    },
+    async hdel(key, field) {
+      const result = await query(`DELETE FROM recap_storage WHERE entry_key = $1 AND field = $2 AND ${live}`, [key, field]);
+      return result.rowCount;
+    },
+    increment,
+    hincrby: (key, field, amount) => increment(key, field, amount),
+    async ttl(key) {
+      const { rows } = await query(
+        "SELECT ceil(extract(epoch FROM expires_at - now()))::integer AS ttl FROM recap_storage WHERE entry_key = $1 AND field = ''",
+        [key],
+      );
+      return rows[0]?.ttl ?? -1;
+    },
+    expire(key, seconds) {
+      return this.expireMany([key], seconds);
+    },
+    expireMany(keys, seconds) {
+      return query(
+        `UPDATE recap_storage SET expires_at = now() + make_interval(secs => $2)
+         WHERE entry_key = ANY($1::text[]) AND ${live}`,
+        [keys, seconds],
+      );
+    },
+    async pruneExpired() {
+      await query(
+        `DELETE FROM recap_storage WHERE (entry_key, field) IN
+         (SELECT entry_key, field FROM recap_storage WHERE expires_at <= now()
+          ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+      );
+    },
+  };
+}

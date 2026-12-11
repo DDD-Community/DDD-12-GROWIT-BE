@@ -6,6 +6,21 @@ on:
       - main
 
 jobs:
+  recap-service:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app/recap
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/recap/package-lock.json
+      - run: npm ci
+      - run: npm test
+
   pr-build:
     runs-on: ubuntu-latest
 
