@@ -63,7 +63,7 @@ jobs:
           RECAP_VIDEO_TEAM_CODE: ${{ secrets.RECAP_VIDEO_TEAM_CODE }}
         run: |
           umask 077
-          DEV_IMAGE_URI=$(aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --query 'Code.ImageUri' --output text)
+          DEV_IMAGE_URI=$(aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --query 'Code.ResolvedImageUri' --output text)
           echo "DEV_IMAGE_URI=$DEV_IMAGE_URI" >> "$GITHUB_ENV"
           aws lambda get-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
@@ -84,11 +84,12 @@ jobs:
           jq --arg url "$DEV_DATABASE_URL" '{Variables: (. + {SPRING_DATASOURCE_URL: $url})}' lambda-env.json > dev-env.json
       - name: Publish production version and update alias
         run: |
+          aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$IMAGE_URI" \
+            --query 'LastUpdateStatus' --output text
+          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
           aws lambda update-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
             --environment file://prod-env.json --query 'LastUpdateStatus' --output text
-          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
-          aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$IMAGE_URI"
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
           PROD_VERSION=$(aws lambda publish-version \
             --function-name "$LAMBDA_FUNCTION_NAME" \
@@ -102,11 +103,12 @@ jobs:
       - name: Restore development image to latest
         if: always() && env.DEV_IMAGE_URI != '' && hashFiles('dev-env.json') != ''
         run: |
+          aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$DEV_IMAGE_URI" \
+            --query 'LastUpdateStatus' --output text
+          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
           aws lambda update-function-configuration \
             --function-name "$LAMBDA_FUNCTION_NAME" \
             --environment file://dev-env.json --query 'LastUpdateStatus' --output text
-          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
-          aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$DEV_IMAGE_URI"
           aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
       - name: Verify API
         run: |

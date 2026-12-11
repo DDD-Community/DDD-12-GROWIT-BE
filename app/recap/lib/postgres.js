@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import pg from "pg";
 
 const live = "(expires_at IS NULL OR expires_at > now())";
@@ -10,6 +11,9 @@ export function createPostgresStore() {
 
   const pool = new pg.Pool({
     connectionString,
+    ...(process.env.RECAP_RDS_CA && new URL(connectionString).hostname.endsWith(".rds.amazonaws.com")
+      ? { ssl: { ca: readFileSync(process.env.RECAP_RDS_CA, "utf8") } }
+      : {}),
     ...(process.env.RECAP_DATABASE_URL ? {} : {
       user: process.env.SPRING_DATASOURCE_USERNAME,
       password: process.env.SPRING_DATASOURCE_PASSWORD,
