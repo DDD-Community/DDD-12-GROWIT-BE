@@ -24,7 +24,35 @@ export function createPostgresStore() {
   });
   pool.on("error", (err) => console.error("Recap idle database connection failed:", err.code));
 
-  const query = (sql, args) => pool.query(sql, args);
+  let initialization;
+  async function initialize() {
+    const schema = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
+    const connection = await pool.connect();
+    try {
+      await connection.query("BEGIN");
+      await connection.query("SELECT pg_advisory_xact_lock(735184201)");
+      await connection.query(schema);
+      await connection.query("COMMIT");
+    } catch (error) {
+      await connection.query("ROLLBACK");
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async function ensureSchema() {
+    initialization ??= initialize().catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
+    await initialization;
+  }
+
+  const query = async (sql, args) => {
+    await ensureSchema();
+    return pool.query(sql, args);
+  };
   const read = async (key, field) => (
     await query(`SELECT value FROM recap_storage WHERE entry_key = $1 AND field = $2 AND ${live}`, [key, field])
   ).rows[0]?.value ?? null;
@@ -57,6 +85,7 @@ export function createPostgresStore() {
       await query("SELECT 1 FROM recap_storage LIMIT 1");
     },
     async initializeRoom(roomKey, room, ttl, memberKey, memberId, member, revealKey) {
+      await ensureSchema();
       const client = await pool.connect();
       try {
         await client.query("BEGIN");

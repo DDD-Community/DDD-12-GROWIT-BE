@@ -9,7 +9,7 @@ RUN npm ci --omit=dev --no-audit --no-fund
 COPY recap/api ./api
 COPY recap/lib ./lib
 COPY recap/public ./public
-COPY recap/server.js ./
+COPY recap/server.js recap/schema.sql ./
 
 FROM eclipse-temurin:17-jre
 
