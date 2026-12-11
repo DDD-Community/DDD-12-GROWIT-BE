@@ -12,9 +12,21 @@ SET category = CASE category
 END
 WHERE category IN ('URGENT', 'CONSISTENT', 'DEFERABLE', 'DELETABLE');
 
--- Preserve the old importance meaning for existing data while giving every todo a category.
-UPDATE todos
-SET category = CASE WHEN is_important THEN 'NOW' ELSE 'STEADY' END
-WHERE category IS NULL;
+-- Version 33 already backfills the categories before it drops is_important.
+-- Older databases still need that backfill when they run this repeatable migration.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_attribute
+        WHERE attrelid = 'todos'::regclass
+          AND attname = 'is_important'
+          AND NOT attisdropped
+    ) THEN
+        UPDATE todos
+        SET category = CASE WHEN is_important THEN 'NOW' ELSE 'STEADY' END
+        WHERE category IS NULL;
+    END IF;
+END $$;
 
 ALTER TABLE todos ALTER COLUMN category SET NOT NULL;
