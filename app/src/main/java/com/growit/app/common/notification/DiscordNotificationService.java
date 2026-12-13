@@ -30,12 +30,12 @@ public class DiscordNotificationService implements NotificationService {
           "content",
           String.format(
               """
-          🚨 **500 Internal Server Error** 🚨
-          **URI:** %s
-          **Method:** %s
-          **Error:** %s
-          **Message:** %s
-          """,
+              🚨 **500 Internal Server Error** 🚨
+              **URI:** %s
+              **Method:** %s
+              **Error:** %s
+              **Message:** %s
+              """,
               uri, method, errorType, message));
 
       restTemplate.postForEntity(webhookUrl, discordMessage, String.class);
