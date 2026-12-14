@@ -96,7 +96,7 @@ export function callbackUrl(req) {
   const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0];
   return `${proto}://${host}/api/push?done=`;
 }
-const DOWN = "영상 서버에 잠시 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
+const DOWN = "영상 서버에 지금 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
 export const TOKEN_RE = /^[\x21-\x7e]{8,200}$/; // 영상 서버가 정한 모양을 몰라서 넓게: 공백 없는 글자 8~200자
 // 영상 서버 DELETE 응답 → 앱에 돌려줄 값. 404(이미 없음)도 지운 것으로 봐요.
 //   409 = 아직 만드는 중(끝난 뒤 다시) · 500 = 파일 정리 실패(한 번 더 부르면 정리되고 404) · 403 = 토큰이 없거나 틀림(다시 해도 안 돼요)
