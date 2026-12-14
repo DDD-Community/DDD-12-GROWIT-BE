@@ -63,6 +63,7 @@ jobs:
           RECAP_GOOGLE_CLIENT_ID: ${{ secrets.RECAP_GOOGLE_CLIENT_ID }}
           RECAP_GOOGLE_CLIENT_SECRET: ${{ secrets.RECAP_GOOGLE_CLIENT_SECRET }}
           RECAP_INTEGRATION_KEY: ${{ secrets.RECAP_INTEGRATION_KEY }}
+          RECAP_ANTHROPIC_API_KEY: ${{ secrets.RECAP_ANTHROPIC_API_KEY }}
           RECAP_VIDEO_TEAM_CODE: ${{ secrets.RECAP_VIDEO_TEAM_CODE }}
         run: |
           umask 077
@@ -86,7 +87,8 @@ jobs:
               VIDEO_TEAM_CODE: env.RECAP_VIDEO_TEAM_CODE,
               RECAP_GOOGLE_CLIENT_ID: env.RECAP_GOOGLE_CLIENT_ID,
               RECAP_GOOGLE_CLIENT_SECRET: env.RECAP_GOOGLE_CLIENT_SECRET,
-              RECAP_INTEGRATION_KEY: env.RECAP_INTEGRATION_KEY
+              RECAP_INTEGRATION_KEY: env.RECAP_INTEGRATION_KEY,
+              ANTHROPIC_API_KEY: env.RECAP_ANTHROPIC_API_KEY
             } | with_entries(select(.value != null and .value != ""))))
           }' lambda-env.json > prod-env.json
           jq --arg url "$DEV_DATABASE_URL" '{Variables: (. + {SPRING_DATASOURCE_URL: $url})}' lambda-env.json > dev-env.json

@@ -72,6 +72,8 @@ export function rqView(room, rq, members, viewer, now = Date.now(), open = false
       i, q: ROOM_QS[i], openAt: rqOpenAt(room, i),
       mine: mine ? { text: mine.a.text, onlyMe: !!mine.a.onlyMe, reply: mine.a.reply && mine.a.reply.by === "care" && mine.a.reply.text ? mine.a.reply.text : null } : null,
       count: got.filter((x) => x.id === viewer || !x.a.onlyMe).length, // 친구의 나만 보기 편지는 몇 통에도 안 세요(있다는 것도 안 드러나게)
+      // 누가 답장을 썼는지(이름 · 쓴 때만, 내용은 빼요): 공개 전에도 홈 알림 「○○님이 답장을 썼어요」에 써요. 나만 보기 편지는 안 드러나요
+      from: got.filter((x) => x.id !== viewer && !x.a.onlyMe).map((x) => ({ id: x.id, name: name(x.id), at: x.a.at || null })),
       answers: open ? got.filter((x) => x.id !== viewer && !x.a.onlyMe).map((x) => ({ id: x.id, name: name(x.id), text: x.a.text })) : null,
       // 공개 뒤: 그로롱이 모두의 편지를 모아 정리한 글(지금 편지들로 쓴 것만. 없으면 null → 화면이 rq_sum 으로 부탁해요)
       summary: open && sum && sum.sig === rqSumSig(got) ? sum.text : null,

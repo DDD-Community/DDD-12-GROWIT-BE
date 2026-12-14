@@ -1,6 +1,6 @@
 // 그로롱 릴스(영상) 만들기: 브라우저 대신 준석님 영상 서버를 불러 주는 중계예요.
 // 서버 주소와 팀 로그인은 환경 변수에만 있어요(VIDEO_API_BASE, VIDEO_API_AUTH). 브라우저에는 절대 보내지 않아요.
-//   POST /api/video            { name, recap, photos:[data URL], months, stories, word, weather, next, answers:[{label,value}], bgmTrack:{title,artist}, cards:[{month,label,value}], saju, showPhotos } → { id, ownerToken }
+//   POST /api/video            { name, recap, songs:[{title,artist}], photos:[data URL], months, stories, word, weather, next, answers:[{label,value}], bgmTrack:{title,artist}, cards:[{month,label,value}], saju, showPhotos } → { id, ownerToken }
 //   DELETE /api/video          { id, ownerToken } → 옛 영상 지우기(다시 만든 뒤 안 쓰는 영상). ownerToken 은 만든 기기에만 남아 있어서, 방 친구가 영상 번호를 알아도 못 지워요
 //   GET  /api/video?id=…       → 만드는 단계(stage)와 결과 글
 //   GET  /api/video?id=…&part=n → 완성 MP4 를 3.5MB 조각으로(Vercel 응답 크기 한도 4.5MB 때문에 나눠 받아요)
@@ -45,6 +45,9 @@ export function toForm(body) {
   form.append("count", String(blobs.length));
   blobs.forEach((b, i) => form.append(`photo_${i}`, new Blob([b], { type: "image/jpeg" }), `photo_${i}.jpg`));
   if (recap) form.append("recap", recap);
+  // 리캡 링크가 없을 때 결산 캡처에서 읽은 곡 [{ title, artist }] (영상 서버가 링크 대신 이 목록으로 BGM 을 받아요)
+  const songs = !recap && Array.isArray(body.songs) ? body.songs.slice(0, 10).map((t) => ({ title: clip(t && t.title, 80), artist: clip(t && t.artist, 40) })).filter((t) => t.title) : [];
+  if (songs.length) form.append("songs", JSON.stringify(songs));
   if (months.some((x) => x !== null)) form.append("months", JSON.stringify(months));
   if (stories.some(Boolean)) form.append("stories", JSON.stringify(stories));
   for (const k of ["word", "weather", "next"]) { const v = clip(body[k], 80); if (v) form.append(k, v); }
@@ -80,13 +83,19 @@ export async function videoStage(id) {
   return typeof st.stage === "string" ? st.stage : null;
 }
 // 영상 서버가 완성 때 불러 줄 주소(준석님 서버가 callback 칸을 읽게 되면). 내 컴퓨터(localhost)에서는 못 부르니 안 보내요
-export function callbackUrl() {
+// 영상이 다 되면 영상 서버가 부를 주소. 그로잇 BE는 RECAP_PUBLIC_API_ORIGIN(https)으로 정해 두고, 없으면 들어온 주소로 만들어요
+export function callbackUrl(req) {
   const origin = process.env.RECAP_PUBLIC_API_ORIGIN;
-  if (!origin) return "";
-  const url = new URL("/externals/recap/push", origin);
-  return url.protocol === "https:" ? url.href + "?done=" : "";
+  if (origin) {
+    const url = new URL("/externals/recap/push", origin);
+    return url.protocol === "https:" ? url.href + "?done=" : "";
+  }
+  if (!req) return "";
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "");
+  if (!host || /^(localhost|127\.|\[::1\])/.test(host)) return "";
+  const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0];
+  return `${proto}://${host}/api/push?done=`;
 }
-
 const DOWN = "영상 서버에 잠시 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
 export const TOKEN_RE = /^[\x21-\x7e]{8,200}$/; // 영상 서버가 정한 모양을 몰라서 넓게: 공백 없는 글자 8~200자
 // 영상 서버 DELETE 응답 → 앱에 돌려줄 값. 404(이미 없음)도 지운 것으로 봐요.
@@ -115,9 +124,9 @@ export default async function handler(req, res) {
     catch (e) { if (e instanceof StoreMissingError) return send(res, 503, { error: e.message }); throw e; } // 저장소가 없으면 횟수 제한 없이 만들 수 있으니 막아요
     const out = toForm(await readJson(req, MAX_BODY));
     if (out.error) return send(res, 400, { error: out.error });
-    const cb = callbackUrl();
+    const cb = callbackUrl(req);
     if (cb) out.form.append("callback", cb); // 완성되면 영상 서버가 cb + 영상 번호로 POST 해 줘요(growit-recap src/lib/callback.ts)
-    const u = await upstream("/api/v1/videos", { method: "POST", body: out.form }, 23000);
+    const u = await upstream("/api/v1/videos", { method: "POST", body: out.form }, 23000); // 그로잇 BE(Lambda)는 30초 안에 답해야 해요
     if (u.down) return send(res, 503, { error: DOWN, code: "down" });
     if (u.fail) return send(res, 502, { error: u.fail });
     const data = await u.r.json().catch(() => ({}));
