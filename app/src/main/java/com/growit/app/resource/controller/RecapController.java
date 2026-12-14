@@ -1,6 +1,8 @@
 package com.growit.app.resource.controller;
 
 import jakarta.annotation.PreDestroy;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletRequestWrapper;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -91,7 +93,7 @@ public class RecapController {
       HttpRequest.Builder upstream =
           HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + recapPort + path))
               .timeout(Duration.ofSeconds(27))
-              .header("X-Forwarded-For", request.getRemoteAddr())
+              .header("X-Forwarded-For", clientIp(request))
               .method(request.getMethod(), HttpRequest.BodyPublishers.ofByteArray(body));
       for (String name : FORWARDED_HEADERS) {
         String value = request.getHeader(name);
@@ -140,5 +142,29 @@ public class RecapController {
         .contentType(MediaType.APPLICATION_JSON)
         .header("Cache-Control", "no-store")
         .body(("{\"error\":\"" + message + "\"}").getBytes(StandardCharsets.UTF_8));
+  }
+
+  /**
+   * 리캡의 하루 영상 횟수 제한은 이 IP로 세요. server.forward-headers-strategy=framework 때문에 getRemoteAddr()는
+   * X-Forwarded-For의 맨 왼쪽 값, 즉 사용자가 아무렇게나 적어 보낼 수 있는 값이 돼요. 맨 앞단 프록시(API Gateway/ALB)가 맨 오른쪽에 덧붙이는
+   * 실제 접속 IP를 써요.
+   */
+  static String clientIp(HttpServletRequest request) {
+    ServletRequest original = request;
+    while (original instanceof ServletRequestWrapper wrapper) {
+      original = wrapper.getRequest();
+    }
+    if (original instanceof HttpServletRequest http) {
+      String forwarded = http.getHeader("X-Forwarded-For");
+      if (forwarded != null) {
+        String[] hops = forwarded.split(",");
+        for (int i = hops.length - 1; i >= 0; i--) {
+          String hop = hops[i].trim();
+          if (!hop.isEmpty()) return hop;
+        }
+      }
+      return http.getRemoteAddr();
+    }
+    return request.getRemoteAddr();
   }
 }
