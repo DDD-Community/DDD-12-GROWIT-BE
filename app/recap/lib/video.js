@@ -77,7 +77,7 @@ export async function upstream(path, init = {}, timeoutMs = 23000) {
 
 // 완성 영상(또는 곡 전체)의 한 조각을 응답으로 넘겨요. 3.5MB 씩(Vercel 응답 한도 4.5MB 때문에 나눠요)
 export async function pipePart(res, id, part, file = "") {
-  const DOWN = "영상 서버(준석님 PC)가 지금 꺼져 있거나 주소가 바뀌었어요. 잠시 뒤 다시 해 주세요.";
+  const DOWN = "영상 서버에 지금 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
   const want = sliceRange(part, null);
   if (!want) return send(res, 400, { error: "조각 번호가 올바르지 않아요." });
   const bgm = file === "bgm";

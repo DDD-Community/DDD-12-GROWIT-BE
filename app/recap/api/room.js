@@ -113,7 +113,7 @@ export function recapEntry(job, st, now) {
   const t = st.music && st.music.track;
   return { value: { job, at: new Date(now).toISOString(), yearLine: (st.result && st.result.yearLine) || "", song: t && t.title ? `${t.title}${t.artist ? " · " + t.artist : ""}` : "" } };
 }
-const VIDEO_DOWN = "영상 서버(준석님 PC)가 지금 꺼져 있거나 주소가 바뀌었어요. 잠시 뒤 다시 해 주세요.";
+const VIDEO_DOWN = "영상 서버에 지금 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
 function who(req, data) {
   const m = String(req.headers["x-member"] || "");
   const k = String(req.headers["x-key"] || "");
