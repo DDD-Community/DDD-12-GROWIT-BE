@@ -4,7 +4,6 @@ import com.growit.app.todo.domain.ToDo;
 import com.growit.app.todo.domain.ToDoRepository;
 import com.growit.app.todo.domain.dto.GetDateRangeQueryFilter;
 import com.growit.app.todo.usecase.dto.TodoCountByDateDto;
-import com.growit.app.todo.domain.vo.ToDoCategory;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -54,7 +53,8 @@ public class GetTodoCountByGoalInDateRangeUseCase {
       List<TodoCountByDateDto.CategoryTodoCount> categoryCounts =
           todosForDate.stream()
               .collect(Collectors.groupingBy(ToDo::getCategory))
-              .entrySet().stream()
+              .entrySet()
+              .stream()
               .map(
                   entry ->
                       new TodoCountByDateDto.CategoryTodoCount(
