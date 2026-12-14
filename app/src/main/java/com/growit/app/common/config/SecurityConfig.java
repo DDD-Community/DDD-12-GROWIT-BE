@@ -1,8 +1,8 @@
 package com.growit.app.common.config;
 
 import com.growit.app.common.config.jwt.JwtFilter;
-import com.growit.app.common.config.oauth.CustomOAuth2AuthorizationRequestResolver;
 import com.growit.app.common.config.oauth.CookieOAuth2AuthorizationRequestRepository;
+import com.growit.app.common.config.oauth.CustomOAuth2AuthorizationRequestResolver;
 import com.growit.app.common.config.oauth.KakaoOAuth2UserService;
 import com.growit.app.common.config.oauth.OAuth2LoginFailureHandler;
 import com.growit.app.common.config.oauth.OAuth2LoginSuccessHandler;
@@ -30,7 +30,8 @@ public class SecurityConfig {
   private final OAuth2LoginSuccessHandler oAuth2LoginSuccessHandler;
   private final OAuth2LoginFailureHandler oAuth2LoginFailureHandler;
   private final CustomOAuth2AuthorizationRequestResolver customOAuth2AuthorizationRequestResolver;
-  private final CookieOAuth2AuthorizationRequestRepository cookieOAuth2AuthorizationRequestRepository;
+  private final CookieOAuth2AuthorizationRequestRepository
+      cookieOAuth2AuthorizationRequestRepository;
 
   @Bean
   public PasswordEncoder passwordEncoder() {
