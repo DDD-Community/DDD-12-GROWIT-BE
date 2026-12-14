@@ -56,6 +56,7 @@ export function sliceRange(part, total) {
   return { start, end };
 }
 
+// 영상 서버에 물어봐요. 제한 시간은 본문을 다 받을 때까지예요(머리글만 빨리 오고 본문이 늦어도 그로잇 BE 30초 안에 답하게)
 export async function upstream(path, init = {}, timeoutMs = 23000) {
   const { base, auth } = env();
   const ctl = new AbortController();
@@ -64,7 +65,8 @@ export async function upstream(path, init = {}, timeoutMs = 23000) {
     const r = await fetch(base + path, { ...init, redirect: "error", signal: ctl.signal, headers: { ...(init.headers || {}), Authorization: "Basic " + Buffer.from(auth).toString("base64") } });
     if ([502, 503, 530, 1033].includes(r.status)) return { down: true, status: r.status };
     if (r.status === 401) { console.error("video: upstream 401 (VIDEO_API_AUTH 확인)"); return { fail: "영상 서버 로그인 설정이 맞지 않아요." }; }
-    return { r };
+    const body = await r.arrayBuffer();
+    return { r: new Response(body.byteLength ? body : null, { status: r.status, headers: r.headers }) };
   } catch (e) {
     // fetch failed 만으로는 이유를 몰라서, 원인 코드(ENOTFOUND = 주소 오타 · ECONNREFUSED · 인증서 등)와 호스트를 같이 남겨요
     const c = e && e.cause;
