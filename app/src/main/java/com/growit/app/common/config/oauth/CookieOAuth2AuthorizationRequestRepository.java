@@ -98,7 +98,6 @@ public class CookieOAuth2AuthorizationRequestRepository
   }
 
   private void deleteCookie(HttpServletResponse response, String name) {
-    response.addHeader(
-        "Set-Cookie", name + "=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
+    response.addHeader("Set-Cookie", name + "=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
   }
 }

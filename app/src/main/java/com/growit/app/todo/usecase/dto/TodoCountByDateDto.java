@@ -1,8 +1,8 @@
 package com.growit.app.todo.usecase.dto;
 
+import com.growit.app.todo.domain.vo.ToDoCategory;
 import java.time.LocalDate;
 import java.util.List;
-import com.growit.app.todo.domain.vo.ToDoCategory;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 

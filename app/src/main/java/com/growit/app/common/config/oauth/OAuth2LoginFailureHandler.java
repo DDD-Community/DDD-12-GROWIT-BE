@@ -28,7 +28,9 @@ public class OAuth2LoginFailureHandler extends SimpleUrlAuthenticationFailureHan
 
     authorizationRequestRepository.clearRedirectUri(res);
     String frontendHost =
-        req.getServerName().startsWith("dev-api.") ? "https://dev.grow-it.me" : "https://grow-it.me";
+        req.getServerName().startsWith("dev-api.")
+            ? "https://dev.grow-it.me"
+            : "https://grow-it.me";
     getRedirectStrategy().sendRedirect(req, res, frontendHost + "/login?error=oauth");
   }
 }
