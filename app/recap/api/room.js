@@ -21,6 +21,7 @@ import { townHouses, traitsOf, cleanNote, TOWN_HALF, TOWN_ACTS } from "../lib/to
 import { cleanSaju } from "../public/js/saju-match.js";
 import { ROOM_QS, rqToday, rqView, cleanRqText, rqSumSig, rqSumLetters, RQ_SUM_MIN } from "../lib/room-q.js";
 import { careReply, rqSummary } from "../lib/rq-reply.js";
+import { ogFor, injectOg, originOf, FALLBACK_IMG, MAX_INVITE, INVITE_RE } from "../lib/invite.js";
 
 const ID_RE = /^[A-Za-z0-9_-]{8,24}$/;
 const KEY_RE = /^[A-Za-z0-9_-]{24,64}$/;
@@ -131,7 +132,7 @@ export function joinClash(members, memberId, max) {
 }
 
 // 사진이 걸린 답("<카드>:<참여자>") 목록
-const photoFields = (data) => Object.entries(data.answers).filter(([, a]) => a && a.photo).map(([f]) => f);
+const photoFields = (data) => [...Object.entries(data.answers).filter(([, a]) => a && a.photo).map(([f]) => f), ...(data.room.inviteV ? ["inv:og"] : [])]; // 초대장 그림도 방과 같이 살려요
 
 export default async function handler(req, res) {
   if (!allow(req, res, ["GET", "POST"])) return;
@@ -147,8 +148,10 @@ export default async function handler(req, res) {
 
 async function get(req, res) {
   const q = query(req);
+  if (q.og !== undefined) return await inviteHtml(req, res, q.id); // 미리보기 봇이 /r/<방> 을 열었을 때(vercel.json)
   if (!ID_RE.test(q.id || "")) return send(res, 400, { error: "방 주소가 올바르지 않아요." });
   const data = await load(q.id);
+  if (q.invite !== undefined) return await inviteImage(res, q.id, data, q.invite); // 초대장 그림(누구나: 링크를 가진 사람이 보는 미리보기)
   if (!data) return send(res, 404, { error: "방을 찾지 못했어요. 만든 지 60일이 지났거나 주소가 잘못됐어요." });
   const now = Date.now();
   const me = who(req, data);
@@ -202,6 +205,39 @@ async function get(req, res) {
   // 공개 조건(시간 + 모두 올림)이 채워진 뒤 처음 방을 연 사람이 알림을 켜 둔 친구들에게 공개 알림을 보내요(정기 확인 /api/push?check=1 도 보내요). 한 방에 한 번만
   if (reveal.open && !data.room.revealPushedAt) await revealPush(data.room, { except: me, count: recaps.length, now }).catch((e) => console.error("reveal push:", e && e.message));
   send(res, 200, { ...roomView(data, me, now), rq: rqView(data.room, data.rq, data.members, me, now, reveal.open), recaps, recapReveal: reveal, revealPush: { on: !!(data.rpush || {})[me] }, traits: reveal.open ? traitsOf(data.members, data.recaps) : null }); // traits: 사주 궁합 「서로 돕는 법」(공개 뒤에만)
+}
+
+/* ---------- 초대 링크 미리보기 ---------- */
+// 방마다 제목 · 설명 · 초대장 그림을 바꾼 index.html. 방이 없거나 못 읽으면 기본 미리보기 그대로
+async function inviteHtml(req, res, id) {
+  const origin = originOf(req);
+  // index.html 을 받아 올 곳: 정해 둔 주소(RECAP_SITE_ORIGIN)나, 플랫폼이 Host 헤더를 덮어써 주는 Vercel 에서만 들어온 주소.
+  // 그 밖(터널 · 다른 호스트)에서 요청 헤더로 고르면 서버가 남이 고른 주소로 요청을 보내게 돼요
+  const site = process.env.RECAP_SITE_ORIGIN || (process.env.VERCEL ? origin : null);
+  let html = "";
+  if (site) { try { const r = await fetch(site + "/index.html", { signal: AbortSignal.timeout(3000), redirect: "error" }); if (r.ok) html = await r.text(); } catch { /* 아래 작은 문서로 */ } }
+  let og = null;
+  if (origin && ID_RE.test(id || "")) {
+    const room = await getRoom(id).catch(() => null);
+    if (room) {
+      const host = room.hostId ? (await hall(id, "mem").catch(() => ({})))[room.hostId] : null;
+      og = ogFor(origin, room, host && host.name);
+    }
+  }
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("Vary", "User-Agent"); // 같은 /r/<방> 을 사람은 앱으로, 봇은 이 문서로 받아요
+  res.end(og ? injectOg(html, og) : html || injectOg("", ogFor(origin || "", null, "")));
+}
+async function inviteImage(res, id, data, v) {
+  const url = data && data.room.inviteV ? await getPhoto(id, "inv", "og") : null;
+  if (!url || !INVITE_RE.test(url)) { res.statusCode = 302; res.setHeader("Location", FALLBACK_IMG); res.setHeader("Cache-Control", "public, max-age=300"); return res.end(); }
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "image/jpeg");
+  // 주소에 판(v)이 들어 있어서, 지금 판이면 오래 둬도 돼요(새로 올리면 주소가 바뀌어요)
+  res.setHeader("Cache-Control", String(v) === String(data.room.inviteV) ? "public, max-age=31536000, immutable" : "public, max-age=300");
+  res.end(Buffer.from(url.slice(url.indexOf(",") + 1), "base64"));
 }
 
 const num = (v, lo, hi) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v * 100) / 100)) : 0);
@@ -408,6 +444,18 @@ async function post(req, res) {
     if (Object.entries(data.members).some(([k, m]) => k !== me && m.name === name)) return send(res, 409, { error: "이 방에 같은 별명이 있어요." });
     await hset(id, "mem", me, { ...data.members[me], name });
     return send(res, 200, { ok: true, name });
+  }
+
+  // 방장이 초대장 그림을 올려요(초대 창을 열 때 폰에서 그려요): { action: "invite_img", image: JPEG data URL }
+  if (body.action === "invite_img") {
+    if (data.room.hostId !== me) return send(res, 403, { error: "방장만 올릴 수 있어요." });
+    if ((await bump("inv:" + ip)) > 60) return send(res, 429, { error: "잠시 뒤 다시 해 주세요." });
+    const img = typeof body.image === "string" ? body.image : "";
+    if (img.length > MAX_INVITE || !INVITE_RE.test(img)) return send(res, 400, { error: "초대장 그림을 알아보지 못했어요." });
+    await putPhoto(id, "inv", "og", img);
+    const room = { ...data.room, inviteV: now };
+    await putRoom(id, room, photoFields({ ...data, room }));
+    return send(res, 200, { ok: true, v: now });
   }
 
   // 방장이 파티 방을 먼저 열어요
