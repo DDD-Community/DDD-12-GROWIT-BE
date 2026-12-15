@@ -79,3 +79,6 @@ app/src/main/resources/static/docs/
 ### growit-lead artifacts ###
 .research/
 .plan/
+
+# AI 도구 상태 파일
+.omc/
