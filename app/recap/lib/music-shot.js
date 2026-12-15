@@ -1,8 +1,10 @@
 // 음악 앱 결산 캡처 → 곡 목록: 멜론 마이레코드 · 스포티파이 Wrapped · 애플 뮤직 리플레이 · 최근 재생 화면을 Claude(Haiku)가 읽어요
 //   · 리캡 링크가 없는 사람도 「많이 들은 노래」와 영상 BGM 을 쓸 수 있게 해요(BGM 은 영상 서버가 가수 + 제목으로 찾아 받아요)
 //   · 캡처는 저장하지 않고 읽기만 해요. 화면에 없는 곡을 지어내지 않게, 못 읽으면 빈 목록을 돌려줘요
+//   · ANTHROPIC_API_KEY 가 없으면 영상 서버(VIDEO_API_BASE)의 /api/v1/music-shot 에 넘겨 그 PC 의 claude CLI 로 읽어요
 //   → { status, body: { tracks:[{title, artist}], total, artists:[{name, n}], app } | { error } }
 import Anthropic from "@anthropic-ai/sdk";
+import { env as videoEnv, upstream } from "./video.js";
 
 const MODEL = "claude-haiku-5-5";
 export const SHOT_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
@@ -54,12 +56,26 @@ export function parseShot(text) {
   return { app: line(raw.app, 20), tracks, artists };
 }
 
+function toResult(text) {
+  const out = parseShot(text);
+  if (!out || !out.tracks.length) return { status: 422, body: { error: "캡처에서 곡을 찾지 못했어요. 곡 제목이 보이는 결산 · 최근 재생 화면으로 해 주세요." } };
+  return { status: 200, body: { kind: "shot", app: out.app, title: out.app ? `${out.app} 캡처` : "캡처에서 읽은 노래", total: out.tracks.length, tracks: out.tracks, artists: out.artists } };
+}
+
 /** 캡처(data URL)를 읽어 { status, body } 로 돌려줘요. 시험에서 client 를 바꿔 넣을 수 있어요 */
 export async function readMusicShot(image, { client: c } = {}) {
   const m = typeof image === "string" && image.match(SHOT_RE);
   if (!m) return { status: 400, body: { error: "캡처 이미지(JPEG · PNG)를 올려 주세요." } };
   if (Buffer.byteLength(m[2], "base64") > SHOT_MAX_BYTES) return { status: 413, body: { error: "캡처가 너무 커요. 다른 캡처로 해 주세요." } };
-  if (!c && !process.env.ANTHROPIC_API_KEY) return { status: 503, body: { error: "캡처 읽기를 준비 중이에요. 리캡 링크로 불러와 주세요." } };
+  const DOWN = { status: 503, body: { error: "캡처 읽기를 준비 중이에요. 리캡 링크로 불러와 주세요." } };
+  if (!c && !process.env.ANTHROPIC_API_KEY) {
+    if (!videoEnv().base) return DOWN;
+    const u = await upstream("/api/v1/music-shot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ image }) });
+    if (u.down || u.fail) return DOWN;
+    if (!u.r.ok) return { status: 502, body: { error: "캡처를 읽지 못했어요. 잠시 뒤 다시 해 주세요." } };
+    const j = await u.r.json().catch(() => null);
+    return toResult(j && j.text);
+  }
   try {
     client ||= c ? null : new Anthropic({ timeout: 25000, maxRetries: 1 });
     const res = await (c || client).messages.create({
@@ -73,9 +89,7 @@ export async function readMusicShot(image, { client: c } = {}) {
       ] }],
     });
     if (res.stop_reason === "refusal") return { status: 422, body: { error: "이 캡처는 읽지 못했어요. 다른 캡처로 해 주세요." } };
-    const out = parseShot(res.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
-    if (!out || !out.tracks.length) return { status: 422, body: { error: "캡처에서 곡을 찾지 못했어요. 곡 제목이 보이는 결산 · 최근 재생 화면으로 해 주세요." } };
-    return { status: 200, body: { kind: "shot", app: out.app, title: out.app ? `${out.app} 캡처` : "캡처에서 읽은 노래", total: out.tracks.length, tracks: out.tracks, artists: out.artists } };
+    return toResult(res.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
   } catch (e) {
     if (e instanceof Anthropic.RateLimitError) console.error("music shot: rate limited");
     else if (e instanceof Anthropic.APIError) console.error("music shot:", e.status, e.message);
