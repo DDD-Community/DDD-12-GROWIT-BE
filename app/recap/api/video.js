@@ -7,7 +7,7 @@
 //   GET  /api/video?id=…&part=n&file=bgm → 영상에 깐 곡 전체(mp3)를 같은 방식으로. 스토리 BGM 을 처음부터 끝까지 한 곡으로 틀 때 써요
 //        (영상 서버에 /api/v1/videos/{id}/bgm 이 있어야 해요. 없으면 404 → 앱은 영상 소리로 대신해요)
 // 영상 BGM이 유튜브 원곡이라 내부 확인용이에요. 받은 영상은 저장하지 않고 그대로 넘겨요.
-import { readJson, send, allow, query, clientIp, clip } from "../lib/http.js";
+import { readJson, send, allow, query, clientIp, clip, today } from "../lib/http.js";
 import { bump, peek, StoreMissingError } from "../lib/store.js";
 import { cleanAnswers, REELS_PER_DAY } from "../public/js/video-input.js";
 import { MAX_PHOTOS } from "../public/js/photo-sum.js";
@@ -19,6 +19,32 @@ export const RECAP_RE = /^https:\/\/(open\.spotify\.com|spotify\.link|(music\.|w
 const MIN_PHOTOS = 3, MAX_PHOTO_BYTES = 3 * 1024 * 1024; // 최대 장수는 앱과 같은 MAX_PHOTOS(public/js/photo-sum.js)
 const MAX_BODY = 4_400_000; // Vercel 요청 한도(4.5MB) 안쪽
 const PER_DAY = REELS_PER_DAY; // 한 사람(IP)이 하루에 만들 수 있는 영상 수. 준석님 PC의 AI 구독으로 돌아서 막아 둬요
+// 눈송이 1회권: 홈에서 눈송이 SNOW_GOAL 개를 잡으면 받아요. 하루 한도를 다 쓴 뒤에 한 장씩 써요
+// 받기는 하루 SNOW_PER_DAY 장까지(눈송이는 폰에서만 세서, 서버는 받는 수로만 막아요) · 받은 1회권은 TICKET_DAYS 일 동안 남아요
+export const SNOW_PER_DAY = 1, TICKET_DAYS = 30;
+const TICKET_TTL = TICKET_DAYS * 86400;
+/** 남은 1회권 수: 받은 수(vtk) - 쓴 수(vtku) */
+// 1회권은 받은 날마다 따로 세요(vtk:<ip>:<날짜> 받은 수 · vtku:<ip>:<날짜> 쓴 수, 둘 다 TICKET_DAYS 일 뒤 사라져요).
+// 한 키로 모아 세면 처음 받은 날부터 30일 뒤 통째로 사라지고, 받은 수 · 쓴 수 키가 따로 만료돼 남은 수가 어긋났어요.
+// 날짜는 TICKET_DAYS+1 개를 봐요: 31일 전 밤에 받은 표도 키가 살아 있는 동안(받은 시각부터 30일)은 세요
+const ticketDays = () => Array.from({ length: TICKET_DAYS + 1 }, (_, i) => new Date(Date.now() + 9 * 3600e3 - i * 86400e3).toISOString().slice(0, 10)).reverse(); // 오래된 날부터
+async function ticketRows(ip) {
+  // used = 쓴 기록 - 경쟁에서 져서 못 쓴 기록(vtkx). 진 기록을 빼지 않으면 그 뒤 돌려받은 표가 상쇄돼 사라져요
+  return Promise.all(ticketDays().map(async (d) => {
+    const x = await peek(`vtkx:${ip}:${d}`);
+    return { d, x, got: await peek(`vtk:${ip}:${d}`), used: (await peek(`vtku:${ip}:${d}`)) - x };
+  }));
+}
+export async function ticketsLeft(ip) { return (await ticketRows(ip)).reduce((s, r) => s + Math.max(0, r.got - r.used), 0); }
+/** 가장 오래된 1회권 한 장을 써요. 동시에 두 요청이 같은 표를 노리면 늦은 쪽은 다음 표로 넘어가요. 못 쓰면 false */
+export async function useTicket(ip) {
+  for (const r of await ticketRows(ip)) {
+    if (r.got <= r.used) continue;
+    if ((await bump(`vtku:${ip}:${r.d}`, TICKET_TTL)) - r.x <= r.got) return true;
+    await bump(`vtkx:${ip}:${r.d}`, TICKET_TTL); // 다른 요청이 먼저 썼어요: 이 기록은 쓴 것으로 치지 않아요
+  }
+  return false;
+}
 
 // 앱이 보낸 값을 영상 서버가 받는 칸으로 바꿔요. 잘못된 값이면 { error }
 export function toForm(body) {
@@ -96,7 +122,7 @@ export function callbackUrl(req) {
   const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0];
   return `${proto}://${host}/api/push?done=`;
 }
-const DOWN = "영상 서버에 잠시 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
+const DOWN = "영상 서버에 지금 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
 export const TOKEN_RE = /^[\x21-\x7e]{8,200}$/; // 영상 서버가 정한 모양을 몰라서 넓게: 공백 없는 글자 8~200자
 // 영상 서버 DELETE 응답 → 앱에 돌려줄 값. 404(이미 없음)도 지운 것으로 봐요.
 //   409 = 아직 만드는 중(끝난 뒤 다시) · 500 = 파일 정리 실패(한 번 더 부르면 정리되고 404) · 403 = 토큰이 없거나 틀림(다시 해도 안 돼요)
@@ -111,8 +137,18 @@ export default async function handler(req, res) {
   if (!allow(req, res, ["GET", "POST", "DELETE"])) return;
   // 오늘 만든 수(만들기 버튼의 n/10). 영상 서버가 꺼져 있어도 알려 줘요. 세는 단위는 만들 때와 같은 IP · 24시간이에요
   if (req.method === "GET" && query(req).quota !== undefined) {
-    try { return send(res, 200, { used: Math.min(await peek("video:" + clientIp(req)), PER_DAY), max: PER_DAY }); }
-    catch { return send(res, 200, { used: null, max: PER_DAY }); }
+    try { const ip = clientIp(req); return send(res, 200, { used: Math.min(await peek("video:" + ip), PER_DAY), max: PER_DAY, tickets: await ticketsLeft(ip) }); }
+    catch { return send(res, 200, { used: null, max: PER_DAY, tickets: 0 }); }
+  }
+  // 눈송이를 다 모았어요 → 1회권 한 장(영상 서버가 꺼져 있어도 받아 둘 수 있어요)
+  if (req.method === "POST" && query(req).snow !== undefined) {
+    const ip = clientIp(req);
+    try {
+      // 받기 제한은 한국 날짜로 세요(폰도 날짜로 기억해요)
+      if ((await bump(`snowtk:${ip}:${today()}`, 2 * 86400)) > SNOW_PER_DAY) return send(res, 429, { error: "1회권은 하루에 한 장까지 받을 수 있어요. 내일 또 모아 주세요.", tickets: await ticketsLeft(ip) });
+      await bump(`vtk:${ip}:${today()}`, TICKET_TTL);
+      return send(res, 200, { ok: true, tickets: await ticketsLeft(ip) });
+    } catch (e) { if (e instanceof StoreMissingError) return send(res, 503, { error: e.message }); throw e; }
   }
   const { base, auth } = env();
   if (!base || !auth) return send(res, 503, { error: "영상 서버가 아직 연결되지 않았어요.", code: "off" });
@@ -120,17 +156,26 @@ export default async function handler(req, res) {
   if (code && req.headers["x-team-code"] !== code) return send(res, 403, { error: "팀 코드가 필요해요.", code: "team" });
 
   if (req.method === "POST") {
-    try { if ((await bump("video:" + clientIp(req))) > PER_DAY) return send(res, 429, { error: `영상은 하루 ${PER_DAY}번까지 만들 수 있어요. 내일 다시 해 주세요.` }); }
-    catch (e) { if (e instanceof StoreMissingError) return send(res, 503, { error: e.message }); throw e; } // 저장소가 없으면 횟수 제한 없이 만들 수 있으니 막아요
-    const out = toForm(await readJson(req, MAX_BODY));
+    const out = toForm(await readJson(req, MAX_BODY)); // 요청이 틀렸으면 횟수 · 1회권을 쓰기 전에 돌려보내요
     if (out.error) return send(res, 400, { error: out.error });
+    const ip = clientIp(req);
+    let ticket = false; // 하루 한도를 다 썼으면 눈송이 1회권을 한 장 써요. 영상 서버에 보내기 전에 써서, 동시 요청이 한 장으로 여러 번 통과하지 않게
+    try {
+      if ((await bump("video:" + ip)) > PER_DAY) {
+        if (!(await useTicket(ip))) return send(res, 429, { error: `영상은 하루 ${PER_DAY}번까지 만들 수 있어요. 내일 다시 하거나, 홈에서 눈송이를 모아 1회권을 받아 주세요.` });
+        ticket = true;
+      }
+    }
+    catch (e) { if (e instanceof StoreMissingError) return send(res, 503, { error: e.message }); throw e; } // 저장소가 없으면 횟수 제한 없이 만들 수 있으니 막아요
+    // 영상 서버가 못 받았으면 쓴 표를 오늘 날짜로 한 장 돌려줘요(쓴 수를 줄이는 저장소 함수가 없어서 받은 수를 늘려요)
+    const refund = () => (ticket ? bump(`vtk:${ip}:${today()}`, TICKET_TTL).catch(() => {}) : null);
     const cb = callbackUrl(req);
     if (cb) out.form.append("callback", cb); // 완성되면 영상 서버가 cb + 영상 번호로 POST 해 줘요(growit-recap src/lib/callback.ts)
     const u = await upstream("/api/v1/videos", { method: "POST", body: out.form }, 23000); // 그로잇 BE(Lambda)는 30초 안에 답해야 해요
-    if (u.down) return send(res, 503, { error: DOWN, code: "down" });
-    if (u.fail) return send(res, 502, { error: u.fail });
+    if (u.down) { await refund(); return send(res, 503, { error: DOWN, code: "down" }); }
+    if (u.fail) { await refund(); return send(res, 502, { error: u.fail }); }
     const data = await u.r.json().catch(() => ({}));
-    if (!u.r.ok || !ID_RE.test(String(data.id || ""))) return send(res, 502, { error: (data && data.error) || `영상 만들기 요청이 거절됐어요 (${u.r.status}).` });
+    if (!u.r.ok || !ID_RE.test(String(data.id || ""))) { await refund(); return send(res, 502, { error: (data && data.error) || `영상 만들기 요청이 거절됐어요 (${u.r.status}).` }); }
     return send(res, 202, { id: String(data.id), ...(typeof data.ownerToken === "string" && TOKEN_RE.test(data.ownerToken) ? { ownerToken: data.ownerToken } : {}) });
   }
 
