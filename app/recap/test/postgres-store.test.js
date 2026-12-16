@@ -86,3 +86,14 @@ test("touchRoom: 만료가 넉넉하면 다시 쓰지 않고, 만료가 없거�
   const third = await rows(id);
   assert.ok(third[`room1:${id}:mem|h1`].ttl >= third[`room1:${id}|`].ttl, JSON.stringify(third));
 });
+
+test("touchRoom: 방 행을 하루 여유로 늘릴 때는 막 60일로 쓴 행도 같이 늘려요", { skip }, async () => {
+  const id = newId();
+  await store.createRoom(id, roomOf(id), { id: "h1", name: "방장" });
+  // 방 행은 하루 넘게 안 늘어 60일보다 짧고, 사진 행은 방금 60일로 썼어요(60초 안쪽 차이)
+  await raw.query(`UPDATE recap_storage SET expires_at = now() + interval '58 days' WHERE entry_key LIKE $1 OR entry_key = $2`, [`room1:${id}:%`, `room1:${id}`]);
+  await raw.query(`INSERT INTO recap_storage VALUES ($1, '', '"p"', now() + interval '60 days' - interval '30 seconds')`, [`room1:${id}:ph:0:h1`]);
+  await store.touchRoom(id, ["0:h1"]);
+  const r = await rows(id);
+  for (const [k, v] of Object.entries(r)) assert.ok(v.ttl >= r[`room1:${id}|`].ttl, k + " 이 방보다 먼저 지워져요 " + JSON.stringify(r));
+});

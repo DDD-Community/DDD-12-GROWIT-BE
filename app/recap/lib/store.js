@@ -149,10 +149,13 @@ export const ROOM_KINDS = ["mem", "ans", "rev", "proud", "recap", "rpush", "note
 export async function touchRoom(id, photos = []) {
   need();
   if (!db) return;
-  const ex = Math.max(TTL, Number(await db.ttl(P + id)) || 0);
+  const left = Number(await db.ttl(P + id)) || 0;
+  const ex = Math.max(TTL, left);
   const keys = [P + id, ...ROOM_KINDS.map((kind) => `${P}${id}:${kind}`),
     ...photos.map((field) => `${P}${id}:ph:${field}`)];
-  await db.expireMany(keys, ex + TOUCH_SLACK, ex - 60); // 60초: ex 는 방 행의 남은 시간(올림)이라, 방 행 자신이 매번 걸리지 않게
+  // 방 행도 늘어나는 차례(하루 한 번쯤)면 방 행의 새 만료보다 짧은 행을 모두 같이 늘려요. 막 60일로 쓴 사진도 방보다 먼저 지워지지 않게
+  // 아니면 방 행보다 짧은 행만. 60초: ex 는 방 행의 남은 시간(올림)이라, 방 행 자신이 매번 걸리지 않게
+  await db.expireMany(keys, ex + TOUCH_SLACK, left < ex - 60 ? ex + TOUCH_SLACK : ex - 60);
 }
 export async function hall(id, kind) {
   need();
