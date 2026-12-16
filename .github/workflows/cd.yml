@@ -65,8 +65,18 @@ jobs:
           RECAP_INTEGRATION_KEY: ${{ secrets.RECAP_INTEGRATION_KEY }}
           RECAP_ANTHROPIC_API_KEY: ${{ secrets.RECAP_ANTHROPIC_API_KEY }}
           RECAP_VIDEO_TEAM_CODE: ${{ secrets.RECAP_VIDEO_TEAM_CODE }}
+          RECAP_B2_ENABLED: ${{ vars.RECAP_B2_ENABLED }}
+          RECAP_B2_KEY_ID: ${{ secrets.RECAP_B2_KEY_ID }}
+          RECAP_B2_APPLICATION_KEY: ${{ secrets.RECAP_B2_APPLICATION_KEY }}
+          RECAP_B2_BUCKET_ID: ${{ vars.RECAP_B2_BUCKET_ID }}
+          RECAP_B2_BUCKET_NAME: ${{ vars.RECAP_B2_BUCKET_NAME }}
         run: |
           umask 077
+          if [ "$RECAP_B2_ENABLED" = "true" ]; then
+            for name in RECAP_B2_KEY_ID RECAP_B2_APPLICATION_KEY RECAP_B2_BUCKET_ID RECAP_B2_BUCKET_NAME; do
+              if [ -z "${!name}" ]; then echo "Missing $name" >&2; exit 1; fi
+            done
+          fi
           PREVIOUS_PROD_VERSION=$(aws lambda get-alias --function-name "$LAMBDA_FUNCTION_NAME" --name prod --query FunctionVersion --output text)
           echo "PREVIOUS_PROD_VERSION=$PREVIOUS_PROD_VERSION" >> "$GITHUB_ENV"
           DEV_IMAGE_URI=$(aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --query 'Code.ResolvedImageUri' --output text)
@@ -75,7 +85,7 @@ jobs:
             --function-name "$LAMBDA_FUNCTION_NAME" \
             --query 'Environment.Variables' > lambda-env.json
           jq --arg url "$PROD_DATABASE_URL" '{
-            Variables: (. + ({
+            Variables: ((del(.B2_KEY_ID, .B2_APPLICATION_KEY, .B2_BUCKET_ID, .B2_BUCKET_NAME)) + ({
               SPRING_DATASOURCE_URL: $url,
               RECAP_PUBLIC_API_ORIGIN: env.API_URL,
               VAPID_SUBJECT: "https://grow-it.me",
@@ -89,7 +99,13 @@ jobs:
               RECAP_GOOGLE_CLIENT_SECRET: env.RECAP_GOOGLE_CLIENT_SECRET,
               RECAP_INTEGRATION_KEY: env.RECAP_INTEGRATION_KEY,
               ANTHROPIC_API_KEY: env.RECAP_ANTHROPIC_API_KEY
-            } | with_entries(select(.value != null and .value != ""))))
+            } | with_entries(select(.value != null and .value != ""))) +
+              (if env.RECAP_B2_ENABLED == "true" then {
+                B2_KEY_ID: env.RECAP_B2_KEY_ID,
+                B2_APPLICATION_KEY: env.RECAP_B2_APPLICATION_KEY,
+                B2_BUCKET_ID: env.RECAP_B2_BUCKET_ID,
+                B2_BUCKET_NAME: env.RECAP_B2_BUCKET_NAME
+              } else {} end))
           }' lambda-env.json > prod-env.json
           jq --arg url "$DEV_DATABASE_URL" '{Variables: (. + {SPRING_DATASOURCE_URL: $url})}' lambda-env.json > dev-env.json
       - name: Publish production version and update alias
