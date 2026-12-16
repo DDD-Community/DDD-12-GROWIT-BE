@@ -97,7 +97,7 @@ test("rqView: 나만 보기 편지는 쓴 사람에게만 몇 통에 들어가�
 test("공개 날을 늦추면 사진 보관도 늘려요", async () => {
   const fs = await import("node:fs");
   const api = fs.readFileSync(new URL("../api/room.js", import.meta.url), "utf8");
-  assert.match(api, /putRoom\(id, rebase\(data\.room, next, now\), photoFields\(data\)\)/);
+  assert.match(api, /(putRoom\(id, rebase\(data\.room, next, now\)|updateRoom\(id, \(cur\) => rebase\(cur, next, now\)), photoFields\(data\)\)/); // 사본을 옮기기 전(putRoom) · 뒤(updateRoom) 모두
   const store = fs.readFileSync(new URL("../lib/store.js", import.meta.url), "utf8");
   assert.match(store, /if \(ex > TTL\) await touchRoom\(id, photos\)/);
 });

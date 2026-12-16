@@ -1,0 +1,88 @@
+// 실제 PostgreSQL 에서 저장소 쿼리를 확인해요. RECAP_TEST_DATABASE_URL 이 있을 때만 돌아요(CI 에는 DB 가 없어서 건너뛰어요).
+//   docker run -d --rm --name recap-pg -e POSTGRES_PASSWORD=pw -p 55432:5432 postgres:16-alpine
+//   RECAP_TEST_DATABASE_URL=postgresql://postgres:pw@localhost:55432/postgres npm test
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import pg from "pg";
+
+const url = process.env.RECAP_TEST_DATABASE_URL;
+const skip = url ? false : "RECAP_TEST_DATABASE_URL 이 없어요";
+if (url) process.env.RECAP_DATABASE_URL = url;
+const store = url ? await import("../lib/store.js") : null;
+const raw = url ? new pg.Client({ connectionString: url }) : null;
+if (raw) { await raw.connect(); await store.databaseReady(); }
+test.after(() => raw?.end());
+
+const newId = () => "t" + crypto.randomBytes(5).toString("hex");
+const roomOf = (id, extra = {}) => ({ id, name: "시험 방", cadence: "day", meetAt: null, createdAt: new Date().toISOString(), hostId: "h1", ...extra });
+// 방의 행마다 (행 판, 남은 초)
+async function rows(id) {
+  const { rows } = await raw.query(
+    `SELECT entry_key || '|' || field AS k, xmin::text AS v, ceil(extract(epoch FROM expires_at - now()))::integer AS ttl
+     FROM recap_storage WHERE entry_key = $1 OR entry_key LIKE $2 ORDER BY 1`, ["room1:" + id, "room1:" + id + ":%"]);
+  return Object.fromEntries(rows.map((r) => [r.k, r]));
+}
+
+test("roomWith: 방 정보와 목록을 쿼리 한 번에, 지난 행은 빼고", { skip }, async () => {
+  const id = newId();
+  assert.equal(await store.roomWith(id, ["mem"]), null);
+  await store.createRoom(id, roomOf(id), { id: "h1", name: "방장" });
+  await store.hset(id, "ans", "0:h1", { text: "안녕" });
+  await raw.query(`INSERT INTO recap_storage VALUES ($1, 'old', '"x"', now() - interval '1 second')`, [`room1:${id}:ans`]);
+  const d = await store.roomWith(id, ["mem", "ans", "rq"]);
+  assert.equal(d.room.id, id);
+  assert.deepEqual(d.mem, { h1: { id: "h1", name: "방장" } });
+  assert.deepEqual(d.ans, { "0:h1": { text: "안녕" } });
+  assert.deepEqual(d.rq, {});
+});
+
+test("updateRoom: 동시에 다른 칸을 고쳐도 서로 덮어쓰지 않아요", { skip }, async () => {
+  const id = newId();
+  assert.equal(await store.updateRoom(id, (r) => r), null);
+  await store.createRoom(id, roomOf(id));
+  await Promise.all([
+    store.updateRoom(id, (r) => ({ ...r, partyOpen: true })),
+    store.updateRoom(id, (r) => ({ ...r, revealPushedAt: "2026-12-16T00:00:00.000Z" })),
+    store.updateRoom(id, (r) => ({ ...r, inviteV: 123 })),
+  ]);
+  const room = await store.getRoom(id);
+  assert.equal(room.partyOpen, true);
+  assert.equal(room.revealPushedAt, "2026-12-16T00:00:00.000Z");
+  assert.equal(room.inviteV, 123);
+  // 공개 날이 멀면 만료도 공개 날 + 30일로, 방 안 목록도 같이 늘려요
+  const meetAt = new Date(Date.now() + 80 * 86400e3).toISOString();
+  await store.hset(id, "mem", "h1", { id: "h1" });
+  await store.updateRoom(id, (r) => ({ ...r, meetAt }));
+  const r = await rows(id);
+  assert.ok(r[`room1:${id}|`].ttl > 109 * 86400);
+  assert.ok(r[`room1:${id}:mem|h1`].ttl > 109 * 86400);
+});
+
+test("compareReplace: 값이 다르면 바꾸지 않고 0", { skip }, async () => {
+  const db = store.oauthDatabase, key = "room1:" + newId();
+  await db.set(key, { a: 1 }, { ex: 60 });
+  assert.equal(await db.compareReplace(key, { a: 2 }, { a: 3 }), 0);
+  assert.equal(await db.compareReplace(key, { a: 1 }, { a: 3 }), 1);
+  assert.deepEqual(await db.get(key), { a: 3 });
+  assert.ok((await db.ttl(key)) <= 60); // ttl 을 안 주면 만료는 그대로
+});
+
+test("touchRoom: 만료가 넉넉하면 다시 쓰지 않고, 만료가 없거나 가까운 행만 늘려요", { skip }, async () => {
+  const id = newId();
+  await store.createRoom(id, roomOf(id), { id: "h1", name: "방장" });
+  await store.hset(id, "ans", "0:h1", { text: "a" }); // 새 행(만료 없음)은 hset 안 touchRoom 이 바로 잡아요
+  const first = await rows(id);
+  for (const r of Object.values(first)) assert.ok(r.ttl >= first[`room1:${id}|`].ttl - 1, JSON.stringify(first)); // 목록이 방보다 먼저 지워지지 않아요
+  await store.touchRoom(id);
+  await store.hset(id, "ans", "1:h1", { text: "b" });
+  const second = await rows(id);
+  for (const k of Object.keys(first)) assert.equal(second[k].v, first[k].v, k + " 은 다시 쓰지 않아요");
+  assert.ok(second[`room1:${id}:ans|1:h1`].ttl > 59 * 86400);
+  // 60일보다 조금이라도 짧아진 행은 늘려요. 방 정보만 다시 써도(putRoom) 목록이 방보다 먼저 지워지지 않아요
+  await raw.query(`UPDATE recap_storage SET expires_at = now() + interval '59 days 12 hours' WHERE entry_key = $1 OR entry_key = $2`, [`room1:${id}`, `room1:${id}:mem`]);
+  await store.touchRoom(id);
+  await store.putRoom(id, await store.getRoom(id));
+  const third = await rows(id);
+  assert.ok(third[`room1:${id}:mem|h1`].ttl >= third[`room1:${id}|`].ttl, JSON.stringify(third));
+});

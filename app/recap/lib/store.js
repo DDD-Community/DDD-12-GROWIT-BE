@@ -66,6 +66,44 @@ export async function putRoom(id, room, photos = []) {
   }
   devLoad().kv[P + id] = room; devSave();
 }
+// 방 정보를 고쳐 써요. change(지금 방) → 새 방. 읽은 사이에 다른 요청이 방을 바꿨으면 다시 읽어서 다시 해요(서로 덮어쓰지 않게).
+// 방이 없으면 null, 다 되면 새 방을 돌려줘요. photos 는 putRoom 과 같아요
+export async function updateRoom(id, change, photos = []) {
+  need();
+  if (!db) { // 로컬 파일: 읽기와 쓰기 사이에 await 가 없어서 다른 요청이 끼어들지 못해요
+    const cur = devLoad().kv[P + id];
+    if (!cur) return null;
+    const next = change(structuredClone(cur));
+    devLoad().kv[P + id] = next; devSave();
+    return next;
+  }
+  for (let i = 0; i < 5; i++) {
+    const cur = await getRoom(id);
+    if (!cur) return null;
+    const next = change(structuredClone(cur)); // 콜백이 받은 방을 고쳐도 비교할 원래 값은 그대로
+    const ex = keepSec(next);
+    if (!(await db.compareReplace(P + id, cur, next, ex))) continue;
+    if (ex > TTL) await touchRoom(id, photos);
+    return next;
+  }
+  throw new Error("방 정보가 계속 바뀌어서 저장하지 못했어요.");
+}
+// 방 정보와 방 안 목록(kinds)을 한 번에 읽어요 → { room, [kind]: {...} }, 방이 없으면 null
+export async function roomWith(id, kinds) {
+  need();
+  const keys = kinds.map((kind) => `${P}${id}:${kind}`);
+  let room, lists;
+  if (db) {
+    const got = await db.getMany([P + id, ...keys]);
+    room = got[P + id]?.[""] ?? null;
+    lists = keys.map((key) => got[key] || {});
+  } else {
+    const d = devLoad();
+    room = d.kv[P + id] || null;
+    lists = keys.map((key) => ({ ...(d.hash[key] || {}) }));
+  }
+  return room ? { room, ...Object.fromEntries(kinds.map((kind, i) => [kind, lists[i]])) } : null;
+}
 // 이미 있는 방이면 false (방 아이디가 겹치지 않게)
 export async function createRoom(id, room, member) {
   need();
@@ -103,7 +141,10 @@ export async function hdel(id, kind, field) {
 }
 // 방 정보와 모든 목록, 그리고 photos 에 든 사진("<카드>:<참여자>")의 만료를 한 번에 늘려요.
 // 공개 날에 맞춰 더 길게 잡아 둔 방은 줄이지 않아요(방 열쇠에 남은 시간과 60일 중 긴 쪽).
+// 새 만료(ex)보다 짧은 행(만료가 없는 새 행 포함)만 ex + 하루(TOUCH_SLACK)로 고쳐요. 요청마다 방 전체 행을 UPDATE 하지 않고(하루 한 번쯤),
+// 목록 · 사진이 방보다 먼저 지워지지도 않아요. 그래서 보관은 60~61일이에요.
 // 로컬 파일 저장소에는 만료가 없어서 아무것도 안 해요.
+const TOUCH_SLACK = 86400;
 export const ROOM_KINDS = ["mem", "ans", "rev", "proud", "recap", "rpush", "note", "rq"];
 export async function touchRoom(id, photos = []) {
   need();
@@ -111,7 +152,7 @@ export async function touchRoom(id, photos = []) {
   const ex = Math.max(TTL, Number(await db.ttl(P + id)) || 0);
   const keys = [P + id, ...ROOM_KINDS.map((kind) => `${P}${id}:${kind}`),
     ...photos.map((field) => `${P}${id}:ph:${field}`)];
-  await db.expireMany(keys, ex);
+  await db.expireMany(keys, ex + TOUCH_SLACK, ex - 60); // 60초: ex 는 방 행의 남은 시간(올림)이라, 방 행 자신이 매번 걸리지 않게
 }
 export async function hall(id, kind) {
   need();

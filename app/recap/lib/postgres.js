@@ -124,15 +124,24 @@ export function createPostgresStore() {
       );
       return rows[0]?.value;
     },
-    async compareReplace(key, previous, value) {
-      await query(
-        `UPDATE recap_storage SET value = $3::jsonb WHERE entry_key = $1 AND field = ''
-         AND value = $2::jsonb AND ${live}`,
-        [key, JSON.stringify(previous), JSON.stringify(value)],
+    // 지금 값이 previous 일 때만 바꿔요. 바꾼 행 수(0 또는 1)를 돌려줘요. ttl 을 주면 만료도 그만큼으로 다시 잡아요
+    async compareReplace(key, previous, value, ttl) {
+      const { rowCount } = await query(
+        `UPDATE recap_storage SET value = $3::jsonb${ttl ? ", expires_at = now() + make_interval(secs => $4::double precision)" : ""}
+         WHERE entry_key = $1 AND field = '' AND value = $2::jsonb AND ${live}`,
+        [key, JSON.stringify(previous), JSON.stringify(value), ...(ttl ? [ttl] : [])],
       );
+      return rowCount;
     },
     del: (key) => query("DELETE FROM recap_storage WHERE entry_key = $1", [key]),
     hget: read,
+    // 여러 키를 쿼리 한 번에 → { [key]: { [field]: value } } (없는 키는 빠져요)
+    async getMany(keys) {
+      const { rows } = await query(`SELECT entry_key, field, value FROM recap_storage WHERE entry_key = ANY($1::text[]) AND ${live}`, [keys]);
+      const out = {};
+      for (const { entry_key: key, field, value } of rows) (out[key] ||= {})[field] = value;
+      return out;
+    },
     async hgetall(key) {
       const { rows } = await query(`SELECT field, value FROM recap_storage WHERE entry_key = $1 AND ${live}`, [key]);
       return Object.fromEntries(rows.map(({ field, value }) => [field, value]));
@@ -160,11 +169,13 @@ export function createPostgresStore() {
     expire(key, seconds) {
       return this.expireMany([key], seconds);
     },
-    expireMany(keys, seconds) {
+    // belowSec 를 주면 만료가 그보다 가까운 행(또는 만료가 없는 행)만 고쳐요. 넉넉히 남은 행은 다시 쓰지 않아요
+    expireMany(keys, seconds, belowSec) {
+      const only = belowSec == null ? "" : " AND (expires_at IS NULL OR expires_at < now() + make_interval(secs => $3::double precision))";
       return query(
         `UPDATE recap_storage SET expires_at = now() + make_interval(secs => $2)
-         WHERE entry_key = ANY($1::text[]) AND ${live}`,
-        [keys, seconds],
+         WHERE entry_key = ANY($1::text[]) AND ${live}${only}`,
+        belowSec == null ? [keys, seconds] : [keys, seconds, belowSec],
       );
     },
     async pruneExpired() {
