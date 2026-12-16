@@ -1,6 +1,7 @@
 // 준석님 영상 서버와 이야기하는 부분. api/video.js(내 영상)와 api/room.js(방 친구가 올린 Recap)가 같이 써요.
 // 서버 주소와 팀 로그인은 환경 변수에만 있어요(VIDEO_API_BASE, VIDEO_API_AUTH). 브라우저에는 절대 보내지 않아요.
 import { send, clip } from "./http.js";
+import { b2Config, b2DownloadVideoRange } from "./b2.js";
 
 export const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const CHUNK = 3.5 * 1024 * 1024;
@@ -78,11 +79,46 @@ export async function upstream(path, init = {}, timeoutMs = 23000) {
 }
 
 // 완성 영상(또는 곡 전체)의 한 조각을 응답으로 넘겨요. 3.5MB 씩(Vercel 응답 한도 4.5MB 때문에 나눠요)
-export async function pipePart(res, id, part, file = "") {
+export async function pipePart(res, id, part, file = "", deadlineMs = 20000) {
   const DOWN = "영상 서버에 지금 연결할 수 없어요. 잠시 뒤 다시 해 주세요.";
   const want = sliceRange(part, null);
   if (!want) return send(res, 400, { error: "조각 번호가 올바르지 않아요." });
   const bgm = file === "bgm";
+  if (!bgm) {
+    try {
+      if (b2Config()) {
+        // Spring 프록시의 전체 27초 제한보다 먼저 종료하고, 남은 시간은 모든 네트워크 호출이 공유한다.
+        const deadline = Date.now() + deadlineMs;
+        const signal = AbortSignal.timeout(deadlineMs);
+        const remaining = () => Math.max(1, deadline - Date.now());
+        // 상태 확인은 기존 영상의 이전과 재생성 중인 영상을 구분한다. 본문은 터널로 받지 않는다.
+        const state = await upstream(`/api/v1/videos/${id}`, {}, remaining());
+        if (state.down) return send(res, 503, { error: DOWN, code: "down" });
+        if (state.fail) return send(res, 502, { error: state.fail });
+        if (state.r.status === 404) return send(res, 404, { error: "영상을 찾지 못했어요." });
+        if (!state.r.ok) return send(res, 502, { error: "영상 상태를 확인하지 못했어요." });
+        const status = await state.r.json().catch(() => ({}));
+        if (status.stage !== "ready" || typeof status.b2FileId !== "string" || !status.b2FileId) return send(res, 503, { error: "영상을 준비하고 있어요. 잠시 뒤 다시 봐 주세요.", code: "preparing" });
+        const chunk = await b2DownloadVideoRange(`videos/${id}.mp4`, want.start, want.end, { signal });
+        if (!chunk) return send(res, 404, { error: "저장된 영상을 찾지 못했어요." });
+        if (chunk.fileId !== status.b2FileId) return send(res, 503, { error: "영상이 바뀌어 다시 준비하고 있어요.", code: "preparing" });
+        if (signal.aborted) return send(res, 503, { error: DOWN, code: "down" });
+        const checked = await upstream(`/api/v1/videos/${id}`, {}, remaining());
+        if (!checked.r || !checked.r.ok) return send(res, 503, { error: DOWN, code: "down" });
+        const latest = await checked.r.json().catch(() => ({}));
+        if (latest.stage !== "ready" || latest.b2FileId !== status.b2FileId) return send(res, 503, { error: "영상이 바뀌어 다시 준비하고 있어요.", code: "preparing" });
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "video/mp4");
+        res.setHeader("Cache-Control", "private, no-store");
+        res.setHeader("X-Total", String(chunk.total));
+        return res.end(chunk.body);
+      }
+    } catch (error) {
+      if (error?.status === 404) return send(res, 404, { error: "저장된 영상을 찾지 못했어요." });
+      if (error?.status === 416) return send(res, 416, { error: "영상 끝을 지났어요." });
+      return send(res, 503, { error: "영상 저장소에 연결할 수 없어요. 잠시 뒤 다시 해 주세요.", code: "down" });
+    }
+  }
   const u = await upstream(`/api/v1/videos/${id}/${bgm ? "bgm" : "mp4"}`, { headers: { Range: `bytes=${want.start}-${want.end}` } }, 23000);
   if (u.down) return send(res, 503, { error: DOWN, code: "down" });
   if (u.fail) return send(res, 502, { error: u.fail });
