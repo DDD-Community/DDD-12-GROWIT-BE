@@ -128,6 +128,8 @@ test('조각 요청 전체 제한 시간이 끝나면 B2 인증 요청을 중단
   const previous = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, { B2_KEY_ID: 'key', B2_APPLICATION_KEY: 'secret', B2_BUCKET_ID: 'id', B2_BUCKET_NAME: 'bucket', VIDEO_API_BASE: 'https://video.test', VIDEO_API_AUTH: 'u:p' });
   let aborted = false;
+  // 실제 네트워크 요청처럼 이벤트 루프를 유지한다. AbortSignal.timeout의 타이머는 unref 상태다.
+  const keepAlive = setTimeout(() => {}, 2000);
   globalThis.fetch = async (input, init) => {
     const url = String(input);
     if (url === `https://video.test/api/v1/videos/${id}`) return json({ stage: 'ready', b2FileId: 'file-id' });
@@ -144,6 +146,7 @@ test('조각 요청 전체 제한 시간이 끝나면 B2 인증 요청을 중단
     assert.equal(aborted, true);
     assert.ok(Date.now() - started < 1500);
   } finally {
+    clearTimeout(keepAlive);
     globalThis.fetch = originalFetch;
     for (const k of keys) previous[k] === undefined ? delete process.env[k] : process.env[k] = previous[k];
   }

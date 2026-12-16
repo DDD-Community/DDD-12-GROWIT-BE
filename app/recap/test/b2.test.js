@@ -332,3 +332,12 @@ test('범위를 벗어난 대용량 전체 응답의 본문을 취소한다', as
   await assert.rejects(() => b2DownloadVideoRange(name, 6000000, 6000001), (e) => e.status === 416);
   assert.equal(cancelled, true);
 });
+
+test('B2 응답 주소에 사용자 정보가 섞이면 자격 증명을 보내지 않는다', async () => {
+  configured();
+  let calls = 0;
+  const address = 'https://' + 'u:' + 'p@' + 'api001.backblazeb2.com';
+  mockFetch(() => { calls++; return auth(address); });
+  await assert.rejects(() => b2UploadVideo(name, Buffer.from('x')), /주소/);
+  assert.equal(calls, 1);
+});

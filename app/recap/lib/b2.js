@@ -45,7 +45,7 @@ function validUrl(raw) {
   let url;
   try { url = new URL(raw); } catch { throw new Error("B2 서버 주소가 올바르지 않습니다."); }
   const host = url.hostname.toLowerCase();
-  if (url.protocol !== "https:" || url.username || url.password || url.port ||
+  if (url.protocol !== "https:" || !url.href.startsWith(`https://${url.host}/`) || url.port ||
       !(host === "backblazeb2.com" || host.endsWith(".backblazeb2.com") || host === "backblaze.com" || host.endsWith(".backblaze.com"))) {
     throw new Error("B2 서버 주소가 올바르지 않습니다.");
   }
