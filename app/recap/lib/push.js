@@ -39,13 +39,27 @@ export function okSubscription(sub) {
   try { const u = new URL(sub.endpoint); return u.protocol === "https:" && PUSH_HOSTS.some((re) => re.test(u.hostname)); } catch { return false; }
 }
 
+// 푸시 서버 한 곳이 답을 안 해도 정기 확인(크론) 전체가 멈추지 않게, 한 건마다 제한 시간을 둬요
+export const PUSH_TIMEOUT_MS = 5000;
+
+// items 를 n 개씩 동시에 처리해요(한 건씩 기다리면 느리고, 한꺼번에 보내면 DB · 푸시 서버가 몰려요)
+export async function eachLimit(items, n, fn) {
+  let i = 0;
+  const worker = async () => { while (i < items.length) await fn(items[i++]); };
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+}
+
 // 보내기. { ok } | { gone }(구독이 사라졌어요 → 지우면 돼요) | { fail }
-export async function sendPush(sub, { ttl = 24 * 3600, topic = "recap" } = {}) {
+export async function sendPush(sub, { ttl = 24 * 3600, topic = "recap", timeoutMs = PUSH_TIMEOUT_MS } = {}) {
   if (!pushOn() || !okSubscription(sub)) return { fail: "off" };
   try {
-    const r = await fetch(sub.endpoint, { method: "POST", headers: { Authorization: vapidAuth(sub.endpoint), TTL: String(ttl), Urgency: "high", Topic: topic, "Content-Length": "0" } });
+    const r = await fetch(sub.endpoint, { method: "POST", signal: AbortSignal.timeout(timeoutMs), headers: { Authorization: vapidAuth(sub.endpoint), TTL: String(ttl), Urgency: "high", Topic: topic, "Content-Length": "0" } });
     if (r.status === 404 || r.status === 410) return { gone: true };
     if (!r.ok) { console.error("push:", r.status, (await r.text().catch(() => "")).slice(0, 200)); return { fail: r.status }; }
     return { ok: true };
-  } catch (e) { console.error("push:", e && e.message); return { fail: "network" }; }
+  } catch (e) {
+    const slow = e && (e.name === "TimeoutError" || e.name === "AbortError");
+    console.error("push:", slow ? "시간 초과" : e && e.message);
+    return { fail: slow ? "timeout" : "network" };
+  }
 }

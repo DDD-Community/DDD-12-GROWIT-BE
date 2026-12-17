@@ -9,7 +9,7 @@
 // POST /api/room { action: create | join | answer | reveal | look | rename | proud | party_open | party_sync | town_sync | town_note | status | saju | settings | recap_share | recap_unshare | recap_open | push_room | push_room_off | vibe, ... }
 // 참여자 확인: 헤더 X-Member(참여자 id), X-Key(참여자 비밀 키). 키는 서버에 해시로만 남겨요.
 import crypto from "node:crypto";
-import { getRoom, putRoom, createRoom, hset, hdel, hall, putPhoto, touchRoom, getPhoto, bump, presSet, presAll, revealSet, revealDel, StoreMissingError } from "../lib/store.js";
+import { getRoom, updateRoom, roomWith, createRoom, hset, hdel, hall, putPhoto, touchRoom, getPhoto, bump, presSet, presAll, revealSet, revealDel, StoreMissingError } from "../lib/store.js";
 import { okSubscription } from "../lib/push.js";
 import { revealPush } from "../lib/reveal.js";
 import { CARD_COUNT, CADENCE, MAX_MEMBERS, SPARE_CARDS, lookOf, hatOf, isOpen, rebase, roomView, creditsScript, canViewCredits, canSeePhoto, partyState, partyProps } from "../lib/rules.js";
@@ -36,10 +36,9 @@ const newId = (n = 10) => crypto.randomBytes(n).toString("base64url").slice(0, n
 const hash = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
 
 async function load(id) {
-  const room = await getRoom(id);
-  if (!room) return null;
-  const [members, answers, rev, proud, recaps, rpush, rq] = await Promise.all([hall(id, "mem"), hall(id, "ans"), hall(id, "rev"), hall(id, "proud"), hall(id, "recap"), hall(id, "rpush"), hall(id, "rq")]);
-  return { room, members, answers, rev, proud, recaps, rpush, rq };
+  const d = await roomWith(id, ["mem", "ans", "rev", "proud", "recap", "rpush", "rq"]); // 저장소에 한 번만 물어요
+  if (!d) return null;
+  return { room: d.room, members: d.mem, answers: d.ans, rev: d.rev, proud: d.proud, recaps: d.recap, rpush: d.rpush, rq: d.rq };
 }
 // Recap 공개: 방장이 정한 시간(meetAt)이 되거나 방장이 「지금 모두 공개」를 누르면 모두의 Recap이 한꺼번에 열려요.
 // 그 전에는 각자 올려 둘 수만 있고, 친구 영상은 못 받아요(내 것만 볼 수 있어요)
@@ -132,7 +131,7 @@ export function joinClash(members, memberId, max) {
 }
 
 // 사진이 걸린 답("<카드>:<참여자>") 목록
-const photoFields = (data) => [...Object.entries(data.answers).filter(([, a]) => a && a.photo).map(([f]) => f), ...(data.room.inviteV ? ["inv:og"] : [])]; // 초대장 그림도 방과 같이 살려요
+const photoFields = (data) => [...Object.entries(data.answers).filter(([, a]) => a && a.photo).map(([f]) => f), ...(data.room.inviteV ? ["inv:og", `inv:og${data.room.inviteV}`] : [])]; // 초대장 그림도 방과 같이 살려요(판마다 칸이 달라요. "inv:og" 는 판 번호 없이 올렸던 예전 방)
 
 export default async function handler(req, res) {
   if (!allow(req, res, ["GET", "POST"])) return;
@@ -231,12 +230,15 @@ async function inviteHtml(req, res, id) {
   res.end(og ? injectOg(html, og) : html || injectOg("", ogFor(origin || "", null, "")));
 }
 async function inviteImage(res, id, data, v) {
-  const url = data && data.room.inviteV ? await getPhoto(id, "inv", "og") : null;
+  // 그림은 판(inviteV)마다 다른 칸(inv:og<판>)에 있어요. 판 번호와 그림이 늘 짝이 맞아서, 지금 판 그림은 오래 둬도 돼요.
+  // 판 칸이 없으면 판 번호 없이 한 칸(inv:og)에 올렸던 예전 방이에요: 그 그림을 짧게만 둬요(판 번호와 짝이 맞는지 알 수 없어요)
+  const cur = data && data.room.inviteV ? String(data.room.inviteV) : "";
+  const exact = cur ? await getPhoto(id, "inv", `og${cur}`) : null;
+  const url = exact || (cur ? await getPhoto(id, "inv", "og") : null);
   if (!url || !INVITE_RE.test(url)) { res.statusCode = 302; res.setHeader("Location", FALLBACK_IMG); res.setHeader("Cache-Control", "public, max-age=300"); return res.end(); }
   res.statusCode = 200;
   res.setHeader("Content-Type", "image/jpeg");
-  // 주소에 판(v)이 들어 있어서, 지금 판이면 오래 둬도 돼요(새로 올리면 주소가 바뀌어요)
-  res.setHeader("Cache-Control", String(v) === String(data.room.inviteV) ? "public, max-age=31536000, immutable" : "public, max-age=300");
+  res.setHeader("Cache-Control", exact && String(v) === cur ? "public, max-age=31536000, immutable" : "public, max-age=300");
   res.end(Buffer.from(url.slice(url.indexOf(",") + 1), "base64"));
 }
 
@@ -271,25 +273,24 @@ async function post(req, res) {
 
   // 파티 방: 내 자리·행동을 알리고 다른 사람들의 자리를 받아요. 1초쯤마다 불리니까 방 전체를 읽지 않고 참여자 목록만 읽어요.
   if (body.action === "party_sync") {
-    const members = await hall(body.roomId, "mem");
+    // 참여자와 자리를 같이 읽어요(차례로 세 번 묻지 않게). 내 자리는 어차피 빼고 돌려줘서, 내가 쓰기 전에 읽어도 돼요
+    const [members, all] = await Promise.all([hall(body.roomId, "mem"), presAll(body.roomId)]);
     const me = who(req, { members });
     if (!me) return send(res, 401, { error: "이 방 참여자로 확인되지 않았어요." });
     await presSet(body.roomId, me, { x: num(body.x, -6, 6), z: num(body.z, -5, 5), ry: num(body.ry, -7, 7), act: ACTS.includes(body.act) ? body.act : "", actAt: num(body.actAt, 0, 9e15), at: now });
-    const all = await presAll(body.roomId);
     const others = Object.entries(all).filter(([k, v]) => k !== me && v && now - v.at < 8000 && members[k])
       .map(([k, v]) => ({ id: k, x: v.x, z: v.z, ry: v.ry, act: v.act, actAt: v.actAt, look: lookOf(members[k].look), hat: hatOf(members[k].hat) }));
     return send(res, 200, { others, now });
   }
 
   if (body.action === "town_sync") { // Recap 마을: 내 자리를 보내고 친구들 자리를 받아요(파티 방과 따로 둬요)
-    const members = await hall(body.roomId, "mem");
+    const key = body.roomId + ":town";
+    const [members, all] = await Promise.all([hall(body.roomId, "mem"), presAll(key)]); // party_sync 처럼 같이 읽어요
     const me = who(req, { members });
     if (!me) return send(res, 401, { error: "이 방 참여자로 확인되지 않았어요." });
-    const key = body.roomId + ":town";
     // in = 들어가 있는 집(그 집 주인 id, 밖이면 ""). 집 안에서는 x · z 가 그 집 방 안 자리예요
     const inside = typeof body.in === "string" && members[body.in] ? body.in : "";
     await presSet(key, me, { x: num(body.x, -TOWN_HALF, TOWN_HALF), z: num(body.z, -TOWN_HALF, TOWN_HALF), ry: num(body.ry, -7, 7), act: TOWN_ACTS.includes(body.act) ? body.act : "", actAt: num(body.actAt, 0, 9e15), to: typeof body.to === "string" && body.to !== me && members[body.to] ? body.to : "", in: inside, at: now }); // to = 리액션을 보낸 친구(가까이 있는 친구에게)
-    const all = await presAll(key);
     const others = Object.entries(all).filter(([k, v]) => k !== me && v && now - v.at < 8000 && members[k])
       .map(([k, v]) => ({ id: k, x: v.x, z: v.z, ry: v.ry, act: v.act, actAt: v.actAt, to: v.to || "", in: v.in || "", look: lookOf(members[k].look), hat: hatOf(members[k].hat) }));
     return send(res, 200, { others, now });
@@ -452,10 +453,16 @@ async function post(req, res) {
     if ((await bump("inv:" + ip)) > 60) return send(res, 429, { error: "잠시 뒤 다시 해 주세요." });
     const img = typeof body.image === "string" ? body.image : "";
     if (img.length > MAX_INVITE || !INVITE_RE.test(img)) return send(res, 400, { error: "초대장 그림을 알아보지 못했어요." });
-    await putPhoto(id, "inv", "og", img);
-    const room = { ...data.room, inviteV: now };
-    await putRoom(id, room, photoFields({ ...data, room }));
-    return send(res, 200, { ok: true, v: now });
+    // 판마다 다른 칸에 그림을 먼저 넣고, 그다음 방 정보에 판 번호를 적어요. 한 칸을 덮어쓰면 동시에 올리거나 중간에 실패했을 때
+    // 판 번호와 그림이 어긋나, 엉뚱한 그림이 1년 캐시에 남을 수 있었어요. 지난 판 그림은 새 판을 적은 뒤에 지워요(못 지워도 방과 같이 만료돼요)
+    // 판 번호는 시각에 무작위 세 자리를 붙여요. 같은 밀리초에 두 요청이 와도 서로 다른 칸을 써서, 한 주소에 다른 그림이 남지 않아요
+    const v = now * 1000 + crypto.randomInt(1000);
+    await putPhoto(id, "inv", `og${v}`, img);
+    let prev = data.room.inviteV; // 지울 지난 판은 실제로 덮어쓴 방 정보에서 읽어요(그사이 다른 요청이 판을 바꿨을 수 있어요)
+    await updateRoom(id, (cur) => { prev = cur.inviteV; return { ...cur, inviteV: v }; }, photoFields({ ...data, room: { ...data.room, inviteV: v } }));
+    if (prev && String(prev) !== String(v)) await putPhoto(id, "inv", `og${prev}`, null).catch(() => {});
+    await putPhoto(id, "inv", "og", null).catch(() => {}); // 예전 방식 한 칸도 정리해요
+    return send(res, 200, { ok: true, v });
   }
 
   // 방장이 파티 방을 먼저 열어요
@@ -479,14 +486,14 @@ async function post(req, res) {
     if (!Object.keys(next).length) return send(res, 400, { error: "바꿀 설정이 없어요." });
     const wasOpen = recapReveal(data.room, now, data.members, data.recaps).open;
     if (wasOpen) next.recapOpen = true; // 이미 열린 Recap은 공개 시간을 바꿔도 다시 잠기지 않아요
-    await putRoom(id, rebase(data.room, next, now), photoFields(data)); // 공개 날을 늦추면 사진 보관도 같이 늘려요
+    await updateRoom(id, (cur) => rebase(cur, next, now), photoFields(data)); // 공개 날을 늦추면 사진 보관도 같이 늘려요
     if (next.meetAt !== undefined && !wasOpen) await revealSet(id, next.meetAt); // 공개 시간을 기다리는 방 목록(정기 확인이 시간 된 방에 알림)
     return send(res, 200, { ok: true });
   }
 
   if (body.action === "party_open") {
     if (data.room.hostId !== me) return send(res, 403, { error: "방장만 먼저 열 수 있어요." });
-    await putRoom(id, { ...data.room, partyOpen: true });
+    await updateRoom(id, (cur) => ({ ...cur, partyOpen: true }));
     return send(res, 200, { ok: true });
   }
 
@@ -519,8 +526,7 @@ async function post(req, res) {
     const rv = recapReveal(data.room, now, data.members, data.recaps);
     const block = openBlock(rv, body.force === true);
     if (block) return send(res, 409, { error: block });
-    const room = { ...data.room, recapOpen: true };
-    await putRoom(id, room);
+    const room = (await updateRoom(id, (cur) => ({ ...cur, recapOpen: true }))) || { ...data.room, recapOpen: true };
     const count = recapList(data.members, data.recaps).length;
     const sent = await revealPush(room, { except: me, count, now }).catch((e) => { console.error("reveal push:", e && e.message); return 0; });
     return send(res, 200, { ok: true, sent });

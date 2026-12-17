@@ -8,13 +8,18 @@
 // 완성 확인은 세 곳에서 해요: ① 영상 서버의 callback ② 정기 확인(check) ③ 앱이 열려 있는 기기가 /api/video 로 단계를 물을 때
 // 같은 영상은 보내자마자 지워서 한 번만 알려요. 하루가 지나면 그냥 지워요.
 import { readJson, send, allow, query, clientIp } from "../lib/http.js";
-import { pushPut, pushGet, pushAll, pushDel, bump, getRoom, hall, revealAll, revealDel, pruneExpired, StoreMissingError } from "../lib/store.js";
+import { pushPut, pushGet, pushAll, pushDel, bump, roomWith, revealAll, revealDel, pruneExpired, StoreMissingError } from "../lib/store.js";
 import { revealPush, NOTE_RE, noteField } from "../lib/reveal.js";
 import { recapReveal, recapList } from "./room.js";
-import { pushOn, vapidKeys, okSubscription, sendPush } from "../lib/push.js";
+import { pushOn, vapidKeys, okSubscription, sendPush, eachLimit } from "../lib/push.js";
 import { ID_RE, videoStage } from "./video.js";
 
 const DAY = 24 * 3600e3;
+// 정기 확인은 크론이 28초 안에 답을 받아야 해요(recap-notifications.yml curl --max-time 28).
+// 영상 단계는 한 건에 최대 STAGE_TIMEOUT_MS 씩 4건 동시에 묻고, 시작한 지 SWEEP_BUDGET_MS 가 지나면 남은 건 다음 확인(5분 뒤)으로 넘겨요.
+// 예산 직전에 시작한 확인(8초) + 완성 푸시(5초)까지 더해도 25초 안이에요
+export const STAGE_TIMEOUT_MS = 8000;
+export const SWEEP_BUDGET_MS = 12000;
 // 영상 완성 알림 글(서비스 워커가 ?note= 로 받아 가요). tag 는 앱이 열려 있을 때 띄우는 알림과 같은 이름이라 겹치지 않아요
 export const RECAP_NOTE = { title: "나의 recap이 완성됐어요 🎬", body: "그로롱이 대신 살아 본 내 1년 릴스를 확인해 보세요.", url: "/?reels=1", tag: "growit-recap" };
 
@@ -30,30 +35,41 @@ export async function flushPush(id) {
 }
 
 // 기다리는 영상 전부 한 번씩 확인
-export async function sweep(now = Date.now()) {
-  await pruneExpired();
-  const out = { checked: 0, sent: 0, dropped: 0, reveals: 0 };
+export async function sweep(now = Date.now(), budgetMs = SWEEP_BUDGET_MS) {
+  const until = Date.now() + budgetMs;
+  // 지난 방 지우기가 실패해도 공개 알림 · 영상 알림은 보내요
+  try { await pruneExpired(); } catch (e) { console.error("push: prune", e && e.message); }
+  const out = { checked: 0, sent: 0, dropped: 0, reveals: 0, later: 0 };
   // 공개 시간이 지난 회고 방부터: 아직 아무도 방을 안 열었어도 알림을 켜 둔 친구들에게 보내요
   // 영상 확인보다 먼저 해요. 영상 서버가 느리면(한 건에 수십 초) 호출 제한 시간 안에 공개 알림까지 못 갈 수 있어서요
   for (const [roomId, at] of Object.entries(await revealAll())) {
     if (now < Date.parse(at)) continue;
-    const room = await getRoom(roomId);
+    // 예산이 지나면 목록에 둔 채 다음 확인으로(아직 bump 를 안 써서 다음에 보낼 수 있어요). 방 하나는 푸시 5초 × 2묶음까지라 12+10초 안에 끝나요
+    if (Date.now() > until) { out.later++; continue; }
+    const d = await roomWith(roomId, ["mem", "recap"]);
+    const room = d && d.room;
     if (!room || room.revealPushedAt) { await revealDel(roomId); continue; }
-    const [members, recaps] = await Promise.all([hall(roomId, "mem"), hall(roomId, "recap")]);
-    const rv = recapReveal(room, now, members, recaps);
+    const rv = recapReveal(room, now, d.mem, d.recap);
     if (!rv.open) { if (!rv.waiting) await revealDel(roomId); continue; } // 시간은 지났는데 다 안 올렸으면 목록에 두고 기다려요(마지막 사람이 올릴 때도 보내요)
     out.sent += await revealPush(room, { count: rv.up, now });
     out.reveals++;
   }
   const all = await pushAll(); // 공개 알림이 방금 쌓은 글을 예전 시각으로 보고 지우지 않게, 보낸 다음에 읽어요
+  const due = [];
   for (const [id, p] of Object.entries(all)) {
     if (!p || now - (p.at || 0) > DAY) { await pushDel(id); out.dropped++; continue; }
     if (id.startsWith("note:")) continue; // 서비스 워커가 받아 갈 공개 알림 글(하루 지나면 위에서 지워요)
+    due.push(id);
+  }
+  // 순서를 섞어요: 응답 없는 영상이 앞에 몰려 있어도 뒤의 영상이 매번 밀리지 않고, 몇 번의 확인 안에 차례가 와요
+  for (let i = due.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [due[i], due[j]] = [due[j], due[i]]; }
+  await eachLimit(due, 4, async (id) => {
+    if (Date.now() > until) { out.later++; return; }
     out.checked++;
-    const stage = await videoStage(id);
+    const stage = await videoStage(id, STAGE_TIMEOUT_MS);
     if (stage === "ready") { if (await flushPush(id)) out.sent++; }
     else if (stage === "failed" || stage === "gone") { await pushDel(id); out.dropped++; }
-  }
+  });
   return out;
 }
 
