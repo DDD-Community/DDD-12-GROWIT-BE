@@ -57,6 +57,7 @@ export function sliceRange(part, total) {
   return { start, end };
 }
 
+const UNSENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"]);
 // 영상 서버에 물어봐요. 제한 시간은 본문을 다 받을 때까지예요(머리글만 빨리 오고 본문이 늦어도 그로잇 BE 30초 안에 답하게)
 export async function upstream(path, init = {}, timeoutMs = 23000) {
   const { base, auth } = env();
@@ -64,15 +65,21 @@ export async function upstream(path, init = {}, timeoutMs = 23000) {
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const r = await fetch(base + path, { ...init, redirect: "error", signal: ctl.signal, headers: { ...(init.headers || {}), Authorization: "Basic " + Buffer.from(auth).toString("base64") } });
-    if ([502, 503, 530, 1033].includes(r.status)) return { down: true, status: r.status };
+    // 530 · 1033 은 Cloudflare 터널이 꺼져 영상 서버까지 가지 못한 거예요(unsent). 502 · 503 은 서버가 받았는지 알 수 없어요
+    if ([502, 503, 530, 1033].includes(r.status)) return { down: true, status: r.status, unsent: [530, 1033].includes(r.status) };
     if (r.status === 401) { console.error("video: upstream 401 (VIDEO_API_AUTH 확인)"); return { fail: "영상 서버 로그인 설정이 맞지 않아요." }; }
     const body = await r.arrayBuffer();
     return { r: new Response(body.byteLength ? body : null, { status: r.status, headers: r.headers }) };
   } catch (e) {
     // fetch failed 만으로는 이유를 몰라서, 원인 코드(ENOTFOUND = 주소 오타 · ECONNREFUSED · 인증서 등)와 호스트를 같이 남겨요
     const c = e && e.cause;
-    console.error("video:", e && e.name === "AbortError" ? "시간 초과" : e && e.message, c ? (c.code || c.message || "") : "", "host=" + hostOf(base));
-    return { down: true };
+    const timeout = !!(e && e.name === "AbortError");
+    console.error("video:", timeout ? "시간 초과" : e && e.message, c ? (c.code || c.message || "") : "", "host=" + hostOf(base));
+    // unsent: 연결을 맺기 전에 실패해서 요청이 영상 서버에 가지 않은 게 확실해요. 시간 초과 · 연결이 중간에 끊긴 경우는
+    // 영상 서버가 이미 작업을 만들었을 수 있어서 unsent 가 아니에요
+    const code = String((c && c.code) || "");
+    const unsent = !timeout && (UNSENT_CODES.has(code) || /CERT|SELF_SIGNED/.test(code));
+    return { down: true, timeout, unsent };
   } finally {
     clearTimeout(timer);
   }

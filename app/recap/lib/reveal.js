@@ -3,8 +3,8 @@
 // 서비스 워커(public/sw.js)가 깨어나면 /api/push?note=<해시> 로 받아 가서 띄워요(받으면 바로 지워요).
 // 영상 완성 푸시도 같은 방식으로 글을 남겨요(api/push.js flushPush) → 서비스 워커가 푸시 종류를 짐작하지 않아요.
 import crypto from "node:crypto";
-import { getRoom, putRoom, hall, hdel, pushPut, revealDel, bump } from "./store.js";
-import { pushOn, sendPush, okSubscription } from "./push.js";
+import { updateRoom, hall, hdel, pushPut, revealDel, bump } from "./store.js";
+import { pushOn, sendPush, okSubscription, eachLimit } from "./push.js";
 
 export const noteKey = (endpoint) => "note:" + crypto.createHash("sha256").update(String(endpoint)).digest("hex");
 export const NOTE_RE = /^[0-9a-f]{64}$/;
@@ -30,19 +30,18 @@ export const noteField = (endpoint, suffix) => noteKey(endpoint) + ":" + suffix;
 export async function revealPush(room, { except = null, count = 0, now = Date.now() } = {}) {
   if (room.revealPushedAt) return 0;
   if ((await bump("revealpush:" + room.id, 7 * 86400)) > 1) return 0;
-  const fresh = (await getRoom(room.id)) || room;
-  await putRoom(room.id, { ...fresh, revealPushedAt: new Date(now).toISOString() });
+  await updateRoom(room.id, (cur) => ({ ...cur, revealPushedAt: new Date(now).toISOString() }));
   await revealDel(room.id).catch(() => {});
   if (!pushOn()) return 0;
   const subs = await hall(room.id, "rpush");
   const note = revealNote(room, count);
   let sent = 0;
-  for (const [member, v] of Object.entries(subs || {})) {
-    if (member === except || !v || !okSubscription(v)) continue;
+  const to = Object.entries(subs || {}).filter(([member, v]) => member !== except && v && okSubscription(v));
+  await eachLimit(to, 6, async ([member, v]) => { // 6기기씩 동시에(한 기기가 느려도 나머지가 기다리지 않게)
     await pushPut(noteField(v.endpoint, room.id), note);
     const r = await sendPush({ endpoint: v.endpoint }, { topic: "reveal" });
     if (r.gone) await hdel(room.id, "rpush", member).catch(() => {});
     if (r.ok) sent++;
-  }
+  });
   return sent;
 }

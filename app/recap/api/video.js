@@ -98,10 +98,11 @@ export function toForm(body) {
 }
 
 // 영상 하나의 단계만 물어요(웹 푸시가 완성을 확인할 때 써요). "ready" | "failed" | "gone"(없음) | 그 밖의 단계 | null(물어보지 못함)
-export async function videoStage(id) {
+// timeoutMs: 정기 확인은 짧게 물어요(못 물은 건 다음 확인 때 다시 물어요)
+export async function videoStage(id, timeoutMs) {
   const { base, auth } = env();
   if (!base || !auth || !ID_RE.test(id || "")) return null;
-  const u = await upstream(`/api/v1/videos/${id}`);
+  const u = await upstream(`/api/v1/videos/${id}`, {}, timeoutMs);
   if (!u.r) return null;
   if (u.r.status === 404) return "gone";
   if (!u.r.ok) return null;
@@ -167,15 +168,19 @@ export default async function handler(req, res) {
       }
     }
     catch (e) { if (e instanceof StoreMissingError) return send(res, 503, { error: e.message }); throw e; } // 저장소가 없으면 횟수 제한 없이 만들 수 있으니 막아요
-    // 영상 서버가 못 받았으면 쓴 표를 오늘 날짜로 한 장 돌려줘요(쓴 수를 줄이는 저장소 함수가 없어서 받은 수를 늘려요)
-    const refund = () => (ticket ? bump(`vtk:${ip}:${today()}`, TICKET_TTL).catch(() => {}) : null);
+    // 영상 서버가 못 받았으면 돌려줘요. 쓴 1회권은 그 표를, 하루 횟수는 1회권 한 장으로 오늘 날짜에 돌려줘요
+    // (쓴 수를 줄이는 저장소 함수가 없어서 받은 수를 늘려요. 하루 횟수 키는 처음 쓴 때부터 24시간이라, 따로 세면 만료가 어긋나요).
+    // sure: 영상 서버가 받지 않은 게 확실할 때(연결을 맺지 못함 · 터널 꺼짐 · 로그인 거절 · 오류 응답). 시간 초과나 연결이 중간에 끊긴 경우는
+    // 작업이 이미 만들어졌을 수 있어서 하루 횟수는 돌려주지 않아요
+    // (그때도 1회권은 돌려줘요: 표는 하루 한 장만 받아 수가 적어요). 작업이 생겼는지는 영상 서버가 같은 요청을 한 번만 받는 장치가 있어야 알 수 있어요
+    const refund = (sure) => (ticket || sure ? bump(`vtk:${ip}:${today()}`, TICKET_TTL).catch(() => {}) : null);
     const cb = callbackUrl(req);
     if (cb) out.form.append("callback", cb); // 완성되면 영상 서버가 cb + 영상 번호로 POST 해 줘요(growit-recap src/lib/callback.ts)
     const u = await upstream("/api/v1/videos", { method: "POST", body: out.form }, 23000); // 그로잇 BE(Lambda)는 30초 안에 답해야 해요
-    if (u.down) { await refund(); return send(res, 503, { error: DOWN, code: "down" }); }
-    if (u.fail) { await refund(); return send(res, 502, { error: u.fail }); }
+    if (u.down) { await refund(!!u.unsent); return send(res, 503, { error: DOWN, code: "down" }); }
+    if (u.fail) { await refund(true); return send(res, 502, { error: u.fail }); }
     const data = await u.r.json().catch(() => ({}));
-    if (!u.r.ok || !ID_RE.test(String(data.id || ""))) { await refund(); return send(res, 502, { error: (data && data.error) || `영상 만들기 요청이 거절됐어요 (${u.r.status}).` }); }
+    if (!u.r.ok || !ID_RE.test(String(data.id || ""))) { await refund(!u.r.ok); return send(res, 502, { error: (data && data.error) || `영상 만들기 요청이 거절됐어요 (${u.r.status}).` }); }
     return send(res, 202, { id: String(data.id), ...(typeof data.ownerToken === "string" && TOKEN_RE.test(data.ownerToken) ? { ownerToken: data.ownerToken } : {}) });
   }
 
