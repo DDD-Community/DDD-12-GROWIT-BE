@@ -1,5 +1,8 @@
 name: Deliver Recap notifications
 
+# GitHub 예약 실행은 몇 시간씩 밀리거나 건너뛰어져요(12/12~12/18 5분 예약이 14번만 돎).
+# 그래서 한 번 실행되면 job 안에서 5분마다 직접 확인하고, 끝나기 전에 자기 자신을 다시 띄워요.
+# 예약은 반복이 끊겼을 때 되살리는 용도로 남겨 두고, concurrency 로 한 번에 하나만 돌게 해요.
 on:
   schedule:
     - cron: '4-59/5 * * * *'
@@ -7,16 +10,47 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: recap-notifications
+  cancel-in-progress: false
+
 jobs:
   sweep:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 345
+    permissions:
+      actions: write
     env:
       RECAP_CRON_SECRET: ${{ secrets.RECAP_CRON_SECRET }}
+      LOOP_MINUTES: 330
     steps:
-      - name: Check pending Recap notifications
+      - name: Check pending Recap notifications every 5 minutes
+        id: loop
         if: env.RECAP_CRON_SECRET != ''
         run: |
-          curl --fail --silent --show-error --max-time 28 \
-            -H "Authorization: Bearer $RECAP_CRON_SECRET" \
-            'https://api.grow-it.me/externals/recap/push?check=1'
+          end=$((SECONDS + LOOP_MINUTES * 60))
+          calls=0 fails=0
+          while :; do
+            calls=$((calls + 1))
+            if ! curl --fail --silent --show-error --max-time 28 \
+              -H "Authorization: Bearer $RECAP_CRON_SECRET" \
+              'https://api.grow-it.me/externals/recap/push?check=1'; then
+              fails=$((fails + 1))
+              echo "::warning::정기 확인 실패 ($(date -u +%H:%M:%SZ))"
+            fi
+            echo
+            [ $((SECONDS + 300)) -lt "$end" ] || break
+            sleep 300
+          done
+          echo "호출 ${calls}번, 실패 ${fails}번"
+          echo "fails=$fails" >> "$GITHUB_OUTPUT"
+      - name: Start the next loop
+        if: (success() || failure()) && env.RECAP_CRON_SECRET != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run recap-notifications.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+      - name: Report failed checks
+        if: steps.loop.outputs.fails != '' && steps.loop.outputs.fails != '0'
+        run: |
+          echo "::error::정기 확인 중 ${{ steps.loop.outputs.fails }}번 실패했어요"
+          exit 1
