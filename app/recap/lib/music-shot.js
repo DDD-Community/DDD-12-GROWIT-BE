@@ -67,7 +67,7 @@ export async function readMusicShot(image, { client: c } = {}) {
   const m = typeof image === "string" && image.match(SHOT_RE);
   if (!m) return { status: 400, body: { error: "캡처 이미지(JPEG · PNG)를 올려 주세요." } };
   if (Buffer.byteLength(m[2], "base64") > SHOT_MAX_BYTES) return { status: 413, body: { error: "캡처가 너무 커요. 다른 캡처로 해 주세요." } };
-  const DOWN = { status: 503, body: { error: "캡처 읽기를 준비 중이에요. 리캡 링크로 불러와 주세요." } };
+  const DOWN = { status: 503, body: { error: "지금은 캡처를 읽을 수 없어요. 리캡 링크로 불러와 주세요." } };
   if (!c && !process.env.ANTHROPIC_API_KEY) {
     if (!videoEnv().base) return DOWN;
     const u = await upstream("/api/v1/music-shot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ image }) });
