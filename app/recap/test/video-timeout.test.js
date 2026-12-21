@@ -77,3 +77,21 @@ test("upstream: 보낸 뒤 시간 초과는 작업이 두 번 생길 수 있어 
     assert.equal(u.unsent, false);
   });
 });
+
+test("upstream: 첫 실패 뒤 남은 시간이 1초보다 적으면 다시 보내지 않아요", async () => {
+  let calls = 0;
+  await withFetch(async () => { calls++; await new Promise((ok) => setTimeout(ok, 300)); throw connectTimeout(); }, async () => {
+    const u = await upstream("/api/v1/videos/x", {}, 1200);
+    assert.equal(calls, 1);
+    assert.equal(u.unsent, true);
+  });
+});
+
+test("upstream: Cloudflare 터널이 꺼진 응답(530) 뒤 다시 보내 성공하면 그 응답을 돌려줘요", async () => {
+  let calls = 0;
+  await withFetch(async () => (++calls === 1 ? new Response(null, { status: 530 }) : new Response('{"stage":"ready"}', { status: 200 })), async () => {
+    const { r } = await upstream("/api/v1/videos/x", {}, 2000);
+    assert.equal(calls, 2);
+    assert.deepEqual(await r.json(), { stage: "ready" });
+  });
+});
