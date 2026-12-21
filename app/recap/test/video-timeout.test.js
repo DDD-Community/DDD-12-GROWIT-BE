@@ -37,3 +37,43 @@ test("upstream: 제때 온 응답은 상태 · 머리글 · 본문을 그대로 
     assert.deepEqual(await r.json(), { stage: "ready" });
   });
 });
+
+// fetch 를 잠깐 바꿔 끼워 실패 모양을 흉내 내요
+async function withFetch(fake, fn) {
+  const old = { fetch: globalThis.fetch, base: process.env.VIDEO_API_BASE, auth: process.env.VIDEO_API_AUTH };
+  Object.assign(process.env, { VIDEO_API_BASE: "https://video.test", VIDEO_API_AUTH: "a:b" });
+  globalThis.fetch = fake;
+  try { await fn(); } finally {
+    globalThis.fetch = old.fetch;
+    for (const [k, v] of [["VIDEO_API_BASE", old.base], ["VIDEO_API_AUTH", old.auth]]) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+}
+const connectTimeout = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+
+test("upstream: 연결 단계에서 멈췄으면(요청 안 보냄) 한 번 더 보내요", async () => {
+  let calls = 0;
+  await withFetch(async () => { if (++calls === 1) throw connectTimeout(); return new Response('{"stage":"ready"}', { status: 200 }); }, async () => {
+    const { r } = await upstream("/api/v1/videos", { method: "POST", body: "{}" }, 2000);
+    assert.equal(calls, 2);
+    assert.deepEqual(await r.json(), { stage: "ready" });
+  });
+});
+
+test("upstream: 두 번 다 연결 실패면 unsent 로 알려요(이용권 돌려주기용)", async () => {
+  let calls = 0;
+  await withFetch(async () => { calls++; throw connectTimeout(); }, async () => {
+    const u = await upstream("/api/v1/videos", { method: "POST", body: "{}" }, 2000);
+    assert.equal(calls, 2);
+    assert.equal(u.down, true);
+    assert.equal(u.unsent, true);
+  });
+});
+
+test("upstream: 보낸 뒤 시간 초과는 작업이 두 번 생길 수 있어 다시 보내지 않아요", async () => {
+  let calls = 0;
+  await withFetch(async () => { calls++; throw Object.assign(new Error("aborted"), { name: "AbortError" }); }, async () => {
+    const u = await upstream("/api/v1/videos", { method: "POST", body: "{}" }, 2000);
+    assert.equal(calls, 1);
+    assert.equal(u.unsent, false);
+  });
+});

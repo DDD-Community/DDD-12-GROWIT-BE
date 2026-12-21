@@ -57,9 +57,22 @@ export function sliceRange(part, total) {
   return { start, end };
 }
 
-const UNSENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"]);
+// UND_ERR_CONNECT_TIMEOUT: 연결·TLS 악수가 10초 안에 안 끝났어요(요청은 아직 안 보냈어요)
+const UNSENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
 // 영상 서버에 물어봐요. 제한 시간은 본문을 다 받을 때까지예요(머리글만 빨리 오고 본문이 늦어도 그로잇 BE 30초 안에 답하게)
+// 요청이 영상 서버에 가지 않은 게 확실할 때(unsent)만 남은 시간 안에 한 번 더 보내요. 보냈을 수도 있는 실패는 작업이 두 번 생길 수 있어 다시 보내지 않아요.
+// 2026-12-21 Funnel 입구 IP 두 개 중 하나가 TLS 에서 멈춘 적이 있어요. 다시 연결할 때 DNS 가 다른 IP 를 줄 수 있어요.
+// shortcut: 다시 보낼 때 다른 IP 를 고르지는 않아요(DNS 순서에 맡겨요), 같은 IP 로 또 실패하는 게 로그에 보이면 lookup 을 직접 돌리는 연결로 바꿔요
 export async function upstream(path, init = {}, timeoutMs = 23000) {
+  const deadline = Date.now() + timeoutMs;
+  const u = await upstreamOnce(path, init, timeoutMs);
+  const left = deadline - Date.now();
+  if (!u.down || !u.unsent || left < 1000) return u;
+  console.error("video: 연결 실패, 한 번 더 시도", "남은 ms=" + left);
+  return upstreamOnce(path, init, left);
+}
+
+async function upstreamOnce(path, init, timeoutMs) {
   const { base, auth } = env();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
