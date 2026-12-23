@@ -18,6 +18,8 @@ test("room credentials, renderer proxy and browser push are wired to the service
     if (req.method === "POST") {
       for await (const chunk of req) rendererForm += chunk.toString();
       res.end(JSON.stringify({ id: videoId, ownerToken: "local-owner-token" }));
+    } else if (req.url.endsWith("/00000000-0000-4000-8000-000000000000")) {
+      res.writeHead(404).end("{}"); // 만들기 전 확인: 없는 영상 번호라 404 가 정상이에요
     } else {
       res.end(JSON.stringify({ stage: "ready" }));
     }
@@ -96,10 +98,15 @@ test("room credentials, renderer proxy and browser push are wired to the service
   const photo = "data:image/jpeg;base64,/9j/2Q==";
   const video = { name: "QA", recap: "https://music.youtube.com/playlist?list=TestAlbum", photos: [photo, photo, photo] };
   assert.equal((await post("video", video)).status, 403);
-  const result = await post("video", video, { "X-Team-Code": "local-team" });
+  const noDevice = await post("video", video, { "X-Team-Code": "local-team" });
+  assert.equal(noDevice.status, 400);
+  assert.equal((await noDevice.json()).code, "device");
+  const device = "7d9f4c1e-3a52-4b86-9c07-1e5d2f8a6b43";
+  const result = await post("video?device=" + device, video, { "X-Team-Code": "local-team" });
   assert.equal(result.status, 202, await result.clone().text());
   assert.equal((await result.json()).id, videoId);
   assert.ok(rendererForm.includes(callback));
+  assert.equal((await (await call("video?quota=1&device=" + device)).json()).used, 1);
   const status = await call("video?id=" + videoId, { headers: { "X-Team-Code": "local-team" } });
   assert.equal((await status.json()).stage, "ready");
 
