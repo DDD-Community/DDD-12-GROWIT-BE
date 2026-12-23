@@ -190,7 +190,9 @@ export default async function handler(req, res) {
     const refund = (sure) => (ticket || sure ? bump(`vtk:${device}:${today()}`, TICKET_TTL).catch(() => {}) : null);
     const cb = callbackUrl(req);
     if (cb) out.form.append("callback", cb); // 완성되면 영상 서버가 cb + 영상 번호로 POST 해 줘요(growit-recap src/lib/callback.ts)
-    const u = await upstream("/api/v1/videos", { method: "POST", body: out.form }, deadline - Date.now()); // 확인에 쓴 만큼 줄여요
+    const left = deadline - Date.now(); // 확인과 횟수 저장에 쓴 만큼 줄여요
+    if (left < 1000) { await refund(true); return send(res, 503, { error: DOWN, code: "down" }); } // 보내지 않았으니 돌려줘요
+    const u = await upstream("/api/v1/videos", { method: "POST", body: out.form }, left);
     if (u.down) { await refund(!!u.unsent); return send(res, 503, { error: DOWN, code: "down" }); }
     if (u.fail) { await refund(true); return send(res, 502, { error: u.fail }); }
     const data = await u.r.json().catch(() => ({}));
