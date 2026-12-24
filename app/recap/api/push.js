@@ -21,7 +21,7 @@ const DAY = 24 * 3600e3;
 export const STAGE_TIMEOUT_MS = 8000;
 export const SWEEP_BUDGET_MS = 12000;
 // 영상 완성 알림 글(서비스 워커가 ?note= 로 받아 가요). tag 는 앱이 열려 있을 때 띄우는 알림과 같은 이름이라 겹치지 않아요
-export const RECAP_NOTE = { title: "나의 recap이 완성됐어요 🎬", body: "그로롱이 대신 살아 본 내 1년 릴스를 확인해 보세요.", url: "/?reels=1", tag: "growit-recap" };
+export const RECAP_NOTE = { title: "내 Recap이 완성됐어요", body: "그로롱이 대신 살아 본 내 1년, 지금 보러 가요.", url: "/?reels=1", tag: "growit-recap" };
 
 // 이 영상을 기다리는 기기가 있으면 보내고 지워요(이미 완성된 걸 안 다음에 불러요)
 export async function flushPush(id) {
