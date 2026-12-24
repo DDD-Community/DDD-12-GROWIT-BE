@@ -17,6 +17,8 @@ const routes = new Map([
 ]);
 
 http.createServer(async (request, response) => {
+  // Lambda 가 멈췄다 깨어나면 Spring 이 이미 닫히는 연결로 POST 를 보내 503 이 될 수 있어서, 연결을 다시 쓰지 않아요
+  response.setHeader("Connection", "close");
   try {
     const url = new URL(request.url, "http://localhost");
     const pathname = url.pathname;

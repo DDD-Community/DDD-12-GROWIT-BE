@@ -78,6 +78,8 @@ test("room credentials, renderer proxy and browser push are wired to the service
   }
   assert.ok(health);
   assert.deepEqual(await health.json(), { room: true, video: true, webPush: true });
+  // Spring 이 쉬는 동안 끊긴 연결을 다시 쓰면 POST 가 503 이 돼요. 응답마다 연결을 닫는지 봐요
+  assert.equal(health.headers.get("connection"), "close");
 
   const post = (route, data, headers = {}) => call(route, {
     method: "POST",
