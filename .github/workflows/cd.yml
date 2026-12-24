@@ -126,16 +126,33 @@ jobs:
             --name prod \
             --function-version "$PROD_VERSION"
           echo "PROD_VERSION=$PROD_VERSION" >> "$GITHUB_ENV"
-      - name: Restore development image to latest
+      - name: Restore development environment to latest
+        id: restore_dev_env
         if: always() && env.DEV_IMAGE_URI != '' && hashFiles('dev-env.json') != ''
         run: |
-          aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$DEV_IMAGE_URI" \
-            --query 'LastUpdateStatus' --output text
-          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
-          aws lambda update-function-configuration \
-            --function-name "$LAMBDA_FUNCTION_NAME" \
-            --environment file://dev-env.json --query 'LastUpdateStatus' --output text
-          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
+          for attempt in 1 2 3 4 5; do
+            if aws lambda update-function-configuration \
+                --function-name "$LAMBDA_FUNCTION_NAME" \
+                --environment file://dev-env.json --query 'LastUpdateStatus' --output text &&
+              aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"; then
+              exit 0
+            fi
+            echo "::warning::개발 환경 복원 실패 ($attempt/5)"
+            sleep 10
+          done
+          echo "::error::개발 서버(\$LATEST)가 운영 DB 설정을 쥐고 있을 수 있음. 즉시 확인 필요"
+          exit 1
+      # 개발 이미지가 ECR에 없어도 운영 배포는 계속한다. 환경 복원에 실패했으면 개발 이미지를 운영 DB에 붙이지 않는다.
+      - name: Restore development image to latest
+        if: always() && steps.restore_dev_env.outcome == 'success'
+        continue-on-error: true
+        run: |
+          if ! { aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --image-uri "$DEV_IMAGE_URI" \
+              --query 'LastUpdateStatus' --output text &&
+            aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"; }; then
+            echo "::warning::개발 이미지 복원 실패. 개발 서버가 새 운영 이미지(개발 DB)로 남을 수 있음. develop을 다시 배포해야 함"
+            exit 1
+          fi
       - name: Verify API
         run: |
           curl --fail --retry 4 --retry-all-errors --retry-delay 5 --max-time 25 "$API_URL/actuator/health"
