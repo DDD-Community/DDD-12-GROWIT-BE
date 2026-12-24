@@ -6,6 +6,7 @@
 //   GET  /api/video?id=…&part=n → 완성 MP4 를 3.5MB 조각으로(Vercel 응답 크기 한도 4.5MB 때문에 나눠 받아요)
 //   GET  /api/video?id=…&part=n&file=bgm → 영상에 깐 곡 전체(mp3)를 같은 방식으로. 스토리 BGM 을 처음부터 끝까지 한 곡으로 틀 때 써요
 //        (영상 서버에 /api/v1/videos/{id}/bgm 이 있어야 해요. 없으면 404 → 앱은 영상 소리로 대신해요)
+//   GET  /api/video?id=…&scene=n → 사진 번호 n 으로 그린 그로롱 장면(JPG). 마지막 장 「공유하기」 폴라로이드에 써요
 // 영상 BGM이 유튜브 원곡이라 내부 확인용이에요. 받은 영상은 저장하지 않고 그대로 넘겨요.
 import { readJson, send, allow, query, clientIp, clip, today } from "../lib/http.js";
 import { bump, peek, StoreMissingError } from "../lib/store.js";
@@ -216,6 +217,20 @@ export default async function handler(req, res) {
 
   const q = query(req);
   if (!ID_RE.test(q.id || "")) return send(res, 400, { error: "영상 번호가 올바르지 않아요." });
+  if (q.scene !== undefined) {
+    if (!/^\d{1,2}$/.test(q.scene)) return send(res, 400, { error: "장면 번호가 올바르지 않아요." });
+    const u = await upstream(`/api/recaps/${q.id}/scenes/${q.scene}`);
+    if (u.down) return send(res, 503, { error: DOWN, code: "down" });
+    if (u.fail) return send(res, 502, { error: u.fail });
+    if (u.r.status === 404) return send(res, 404, { error: "이 장면 그림은 없어요." });
+    if (!u.r.ok || u.r.headers.get("content-type") !== "image/jpeg") return send(res, 502, { error: "장면 그림을 받지 못했어요." });
+    const body = Buffer.from(await u.r.arrayBuffer());
+    if (body.length > MAX_BODY) return send(res, 502, { error: "장면 그림이 너무 커요." }); // 응답 한도도 4.5MB 예요
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Cache-Control", "private, max-age=86400");
+    return res.end(body);
+  }
   if (q.part === undefined) {
     const u = await upstream(`/api/v1/videos/${q.id}`);
     if (u.down) return send(res, 503, { error: DOWN, code: "down" });

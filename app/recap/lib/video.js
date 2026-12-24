@@ -28,6 +28,8 @@ export function chaptersOf(v) {
   return out.length > 1 ? out : null;
 }
 
+const photoNo = (v) => (Number.isInteger(v) && v >= 0 ? v : null); // 장면 그림 번호. 예전 영상 서버는 주지 않아요(null)
+
 export function pickStatus(st) {
   const s = st && typeof st === "object" ? st : {};
   const r = s.result && typeof s.result === "object" ? s.result : null;
@@ -43,7 +45,8 @@ export function pickStatus(st) {
     result: r ? {
       yearLine: clip(r.yearLine, 120), outro: clip(r.outro, 120), musicLine: clip(r.musicLine, 120),
       observations: (Array.isArray(r.observations) ? r.observations : []).map((x) => clip(x, 120)).filter(Boolean).slice(0, 6),
-      scenes: (Array.isArray(r.scenes) ? r.scenes : []).slice(0, 20).map((x) => ({ month: x.month | 0, line: clip(x.line, 80), action: clip(x.action, 80), mascotLine: clip(x.mascotLine, 80) })),
+      scenes: (Array.isArray(r.scenes) ? r.scenes : []).slice(0, 20).map((x) => ({ photo: photoNo(x.photo), month: x.month | 0, line: clip(x.line, 80), action: clip(x.action, 80), mascotLine: clip(x.mascotLine, 80) })),
+      sceneOfYear: photoNo(r.sceneOfYear),
       fortune: fortuneOf(r.fortune),
     } : null,
   };
