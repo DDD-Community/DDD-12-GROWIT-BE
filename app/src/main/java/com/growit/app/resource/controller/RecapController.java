@@ -145,9 +145,9 @@ public class RecapController {
   }
 
   /**
-   * 리캡의 하루 영상 횟수 제한은 이 IP로 세요. server.forward-headers-strategy=framework 때문에 getRemoteAddr()는
-   * X-Forwarded-For의 맨 왼쪽 값, 즉 사용자가 아무렇게나 적어 보낼 수 있는 값이 돼요. 맨 앞단 프록시(API Gateway/ALB)가 맨 오른쪽에 덧붙이는
-   * 실제 접속 IP를 써요.
+   * 리캡의 요청 횟수 제한(링크·캡처 읽기, 영상 지우기 등)은 이 IP로 세요. 영상 만들기 횟수는 IP가 아니라 device 쿼리로 세요.
+   * server.forward-headers-strategy=framework 때문에 getRemoteAddr()는 X-Forwarded-For의 맨 왼쪽 값, 즉 사용자가
+   * 아무렇게나 적어 보낼 수 있는 값이 돼요. 맨 앞단 프록시(API Gateway/ALB)가 맨 오른쪽에 덧붙이는 실제 접속 IP를 써요.
    */
   static String clientIp(HttpServletRequest request) {
     ServletRequest original = request;
