@@ -107,21 +107,26 @@ export async function pipePart(res, id, part, file = "", deadlineMs = 20000) {
   const want = sliceRange(part, null);
   if (!want) return send(res, 400, { error: "조각 번호가 올바르지 않아요." });
   const bgm = file === "bgm";
+  let directMs = 23000; // 영상 서버에서 바로 받을 때 쓸 시간
+  let instead = null; // B2 대신 받는 중이면 { version: 처음 본 B2 번호, deadline }
   if (!bgm) {
+    // Spring 프록시의 전체 27초 제한보다 먼저 종료하고, 남은 시간은 모든 네트워크 호출이 공유한다.
+    const deadline = Date.now() + deadlineMs;
+    let version = null;
     try {
       if (b2Config()) {
-        // Spring 프록시의 전체 27초 제한보다 먼저 종료하고, 남은 시간은 모든 네트워크 호출이 공유한다.
-        const deadline = Date.now() + deadlineMs;
         const signal = AbortSignal.timeout(deadlineMs);
         const remaining = () => Math.max(1, deadline - Date.now());
-        // 상태 확인은 기존 영상의 이전과 재생성 중인 영상을 구분한다. 본문은 터널로 받지 않는다.
+        // 상태 확인은 기존 영상의 이전과 재생성 중인 영상을 구분한다. 본문은 B2 에서 받고, 안 될 때만 터널로 받는다.
         const state = await upstream(`/api/v1/videos/${id}`, {}, remaining());
         if (state.down) return send(res, 503, { error: DOWN, code: "down" });
         if (state.fail) return send(res, 502, { error: state.fail });
         if (state.r.status === 404) return send(res, 404, { error: "영상을 찾지 못했어요." });
         if (!state.r.ok) return send(res, 502, { error: "영상 상태를 확인하지 못했어요." });
         const status = await state.r.json().catch(() => ({}));
-        if (status.stage !== "ready" || typeof status.b2FileId !== "string" || !status.b2FileId) return send(res, 503, { error: "영상을 준비하고 있어요. 잠시 뒤 다시 봐 주세요.", code: "preparing" });
+        version = status.b2FileId ?? null;
+        if (status.stage === "ready" && !status.b2FileId) throw new Error("영상이 B2 에 없음(영상 서버의 B2 설정 확인)"); // 완성 파일은 영상 서버에 있어요
+        if (status.stage !== "ready" || typeof status.b2FileId !== "string") return send(res, 503, { error: "영상을 준비하고 있어요. 잠시 뒤 다시 봐 주세요.", code: "preparing" });
         const chunk = await b2DownloadVideoRange(`videos/${id}.mp4`, want.start, want.end, { signal });
         if (!chunk) return send(res, 404, { error: "저장된 영상을 찾지 못했어요." });
         if (chunk.fileId !== status.b2FileId) return send(res, 503, { error: "영상이 바뀌어 다시 준비하고 있어요.", code: "preparing" });
@@ -139,14 +144,25 @@ export async function pipePart(res, id, part, file = "", deadlineMs = 20000) {
     } catch (error) {
       if (error?.status === 404) return send(res, 404, { error: "저장된 영상을 찾지 못했어요." });
       if (error?.status === 416) return send(res, 416, { error: "영상 끝을 지났어요." });
-      return send(res, 503, { error: "영상 저장소에 연결할 수 없어요. 잠시 뒤 다시 해 주세요.", code: "down" });
+      // B2 가 안 되면(설정 빠짐 · 하루 한도 · 장애) 완성 파일을 가진 영상 서버에서 바로 받아요
+      directMs = deadline - Date.now();
+      instead = { version, deadline };
+      console.error("video: B2 대신 영상 서버에서 받기", error?.message, "남은 ms=" + directMs);
+      if (directMs < 3000) return send(res, 503, { error: "영상 저장소에 연결할 수 없어요. 잠시 뒤 다시 해 주세요.", code: "down" });
     }
   }
-  const u = await upstream(`/api/v1/videos/${id}/${bgm ? "bgm" : "mp4"}`, { headers: { Range: `bytes=${want.start}-${want.end}` } }, 23000);
+  const u = await upstream(`/api/v1/videos/${id}/${bgm ? "bgm" : "mp4"}`, { headers: { Range: `bytes=${want.start}-${want.end}` } }, directMs);
   if (u.down) return send(res, 503, { error: DOWN, code: "down" });
   if (u.fail) return send(res, 502, { error: u.fail });
   if (!u.r.ok) return send(res, u.r.status === 404 ? 404 : 502, { error: bgm ? "곡을 받지 못했어요." : "영상을 받지 못했어요." });
+  if (u.r.status === 202) return send(res, 503, { error: "영상을 준비하고 있어요. 잠시 뒤 다시 봐 주세요.", code: "preparing" }); // 그 사이 다시 만들기 시작했어요(본문은 영상이 아니에요)
   let buf = Buffer.from(await u.r.arrayBuffer()), total;
+  if (instead) { // 조각을 받는 동안 다시 만들기 시작했으면 이전 영상을 내보내지 않아요(위 B2 경로와 같은 확인)
+    const checked = await upstream(`/api/v1/videos/${id}`, {}, Math.max(1, instead.deadline - Date.now()));
+    if (!checked.r || !checked.r.ok) return send(res, 503, { error: DOWN, code: "down" });
+    const latest = await checked.r.json().catch(() => ({}));
+    if (latest.stage !== "ready" || (latest.b2FileId ?? null) !== instead.version) return send(res, 503, { error: "영상이 바뀌어 다시 준비하고 있어요.", code: "preparing" });
+  }
   if (u.r.status === 206) {
     total = Number(String(u.r.headers.get("content-range") || "").split("/")[1]) || null;
   } else { // Range 를 무시하고 전체를 줬어요
