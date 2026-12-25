@@ -1,5 +1,6 @@
 package com.growit.app.resource.controller;
 
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletRequestWrapper;
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -23,9 +25,13 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@Lazy(false)
 @RequestMapping("/externals/recap")
 public class RecapController {
   private static final int MAX_REQUEST_BYTES = 4_400_000;
+  // API Gateway는 30초에 끊어요. 켜지길 기다린 시간만큼 리캡 응답을 기다리는 시간을 줄여요.
+  private static final Duration TOTAL_TIMEOUT = Duration.ofSeconds(27);
+  private static final Duration START_TIMEOUT = Duration.ofSeconds(15);
   private static final List<String> FORWARDED_HEADERS =
       List.of("Content-Type", "X-Member", "X-Key", "X-Team-Code");
   private final HttpClient client =
@@ -34,6 +40,7 @@ public class RecapController {
   private final boolean manageProcess;
   private final String serviceEntry;
   private Process recapProcess;
+  private boolean recapReady;
 
   public RecapController(
       @Value("${RECAP_PORT:8176}") int recapPort,
@@ -44,22 +51,39 @@ public class RecapController {
     this.serviceEntry = serviceEntry;
   }
 
-  private synchronized void startRecapIfNecessary() throws IOException, InterruptedException {
-    if (!manageProcess || (recapProcess != null && recapProcess.isAlive())) {
-      return;
+  /** 앱이 켜질 때 리캡 서버도 같이 켜 두어요. 첫 요청이 기다리는 시간을 줄여요. 못 켜면 첫 요청에서 다시 켜요. */
+  @PostConstruct
+  synchronized void warmUp() {
+    if (!manageProcess) return;
+    try {
+      launchRecap();
+    } catch (IOException error) {
+      recapProcess = null;
     }
+  }
 
+  private void launchRecap() throws IOException {
+    recapReady = false;
     recapProcess =
         new ProcessBuilder("node", "--max-old-space-size=128", serviceEntry).inheritIO().start();
-    for (int attempt = 0; attempt < 30 && recapProcess.isAlive(); attempt++) {
+  }
+
+  /** Lambda가 새로 깨어나면 켜지는 데 3초를 넘기도 해요. 늦어도 끄지 않아서, 다음 요청이 이어서 기다릴 수 있어요. */
+  private synchronized void startRecapIfNecessary() throws IOException, InterruptedException {
+    if (!manageProcess) return;
+    if (recapProcess == null || !recapProcess.isAlive()) launchRecap();
+    if (recapReady) return;
+
+    long deadline = System.nanoTime() + START_TIMEOUT.toNanos();
+    while (recapProcess.isAlive() && System.nanoTime() < deadline) {
       try (var socket = new Socket()) {
         socket.connect(new InetSocketAddress("127.0.0.1", recapPort), 100);
+        recapReady = true;
         return;
       } catch (IOException error) {
         Thread.sleep(100);
       }
     }
-    recapProcess.destroy();
     throw new IOException("Recap process did not start.");
   }
 
@@ -87,12 +111,14 @@ public class RecapController {
         return failure(HttpStatus.PAYLOAD_TOO_LARGE, "보낸 내용이 너무 커요.");
       }
 
+      long started = System.nanoTime();
       startRecapIfNecessary();
+      Duration remaining = TOTAL_TIMEOUT.minusNanos(System.nanoTime() - started);
       String query = request.getQueryString();
       String path = upstreamPath + (query == null ? "" : "?" + query);
       HttpRequest.Builder upstream =
           HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + recapPort + path))
-              .timeout(Duration.ofSeconds(27))
+              .timeout(remaining)
               .header("X-Forwarded-For", clientIp(request))
               .method(request.getMethod(), HttpRequest.BodyPublishers.ofByteArray(body));
       for (String name : FORWARDED_HEADERS) {
