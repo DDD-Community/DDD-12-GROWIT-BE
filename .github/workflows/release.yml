@@ -6,6 +6,7 @@ on:
       - main
 permissions:
   contents: write
+  issues: write
   pull-requests: write
 
 jobs:
@@ -20,4 +21,5 @@ jobs:
         uses: googleapis/release-please-action@v4
         with:
           release-type: simple
-          token: ${{ secrets.GH_TOKEN }}
+          # 만료되는 개인 토큰 대신 저장소 기본 토큰을 쓴다
+          token: ${{ secrets.GITHUB_TOKEN }}
