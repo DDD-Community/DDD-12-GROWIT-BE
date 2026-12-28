@@ -1,0 +1,69 @@
+name: Build Lambda image
+
+# cd.yml 이 부른다. 외부 저장소에서 바탕 이미지를 받지 못하면 image-uri 를 비워 두고 성공으로 끝나, 부른 쪽이 새 러너에서 다시 시도한다.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      image-tag:
+        required: true
+        type: string
+      last-attempt:
+        type: boolean
+        default: false
+    outputs:
+      image-uri:
+        description: 올린 이미지 주소. 바탕 이미지를 받지 못했으면 빈 값
+        value: ${{ jobs.build.outputs.image-uri }}
+
+env:
+  AWS_REGION: ap-northeast-2
+  ECR_REPOSITORY: growit-server
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image-uri: ${{ steps.image.outputs.image-uri }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Build application JAR
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:bootJar
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::009075573241:role/growit-github-backend-deploy
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push Lambda image
+        id: image
+        shell: bash # pipefail 을 켜서 tee 뒤에서도 빌드 실패를 알 수 있게
+        env:
+          IMAGE_URI: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ inputs.image-tag }}
+          LAST_ATTEMPT: ${{ inputs.last-attempt }}
+        run: |
+          if docker buildx build --platform linux/arm64 --provenance=false --sbom=false --progress=plain \
+              --tag "$IMAGE_URI" --push ./app 2>&1 | tee build.log; then
+            echo "image-uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+          elif [ "$LAST_ATTEMPT" != "true" ] && grep -qE 'toomanyrequests|failed to resolve source metadata|httpReadSeeker' build.log; then
+            echo "::warning::바탕 이미지를 받지 못함. 새 러너에서 다시 시도"
+          else
+            exit 1
+          fi
