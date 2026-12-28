@@ -1,13 +1,9 @@
 {
+  "last-release-sha": "349104bc5b4f0c9cfcfe1ef5c872365743e4c027",
+  "include-component-in-tag": false,
   "packages": {
-    "app": {
-      "release-type": "java",
-      "package-name": "com.growit.app",
-      "branch": "main"
+    ".": {
+      "release-type": "simple"
     }
-  },
-  "release-type": "simple",
-  "release-search-depth": 50,
-  "commit-search-depth": 50,
-  "sequential-calls": true
+  }
 }
