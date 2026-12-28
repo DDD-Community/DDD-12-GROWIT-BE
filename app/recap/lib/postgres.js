@@ -178,32 +178,40 @@ export function createPostgresStore() {
         belowSec == null ? [keys, seconds] : [keys, seconds, belowSec],
       );
     },
-    // 방에 들어온 날(한국 날짜)별 참여자 · 답한 사람 · Recap 올린 사람 수와 전체 합계(is_total), 날짜별 이벤트 수. 사람을 알아볼 값은 읽어 가지 않아요
+    // 방에 들어온 날(한국 날짜)별 참여자 · 편지 쓴 사람 · Recap 올린 사람 수와 전체 합계(is_total), 날짜별 이벤트 수.
+    // seats 는 같은 사람을 묶는 단서(별명 · 영상 번호 · 알림 주소)예요. 밖으로 내보내지 말고 수를 셀 때만 써요
     async usageStats() {
-      const { rows: usage } = await query(`
-        WITH mem AS (
-          SELECT split_part(entry_key, ':', 2) AS room, field AS member,
+      const mem = `mem AS (
+          SELECT split_part(entry_key, ':', 2) AS room, field AS member, value->>'name' AS name,
                  to_char((value->>'joinedAt')::timestamptz AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS day
           FROM recap_storage AS seat WHERE entry_key LIKE 'room1:%:mem' AND ${live}
             AND EXISTS (SELECT 1 FROM recap_storage WHERE entry_key = 'room1:' || split_part(seat.entry_key, ':', 2) AND field = '' AND ${live})
-        ), ans AS (
-          SELECT DISTINCT split_part(entry_key, ':', 2) AS room, split_part(field, ':', 2) AS member
-          FROM recap_storage WHERE entry_key LIKE 'room1:%:ans' AND ${live}
         ), rec AS (
-          SELECT split_part(entry_key, ':', 2) AS room, field AS member
+          SELECT split_part(entry_key, ':', 2) AS room, field AS member, value->>'job' AS job
           FROM recap_storage WHERE entry_key LIKE 'room1:%:recap' AND ${live}
+        )`;
+      const { rows: usage } = await query(`
+        WITH ${mem}, letter AS (
+          SELECT DISTINCT split_part(entry_key, ':', 2) AS room, split_part(field, ':', 2) AS member
+          FROM recap_storage WHERE entry_key LIKE 'room1:%:rq' AND ${live}
         )
         SELECT grouping(day) = 1 AS is_total, day, count(DISTINCT room)::integer AS rooms, count(*)::integer AS members,
-               count(ans.member)::integer AS answered, count(rec.member)::integer AS shared
-        FROM mem LEFT JOIN ans USING (room, member) LEFT JOIN rec USING (room, member)
+               count(letter.member)::integer AS wrote, count(rec.member)::integer AS shared
+        FROM mem LEFT JOIN letter USING (room, member) LEFT JOIN rec USING (room, member)
         GROUP BY GROUPING SETS ((day), ()) ORDER BY is_total, day`);
+      const { rows: seats } = await query(`
+        WITH ${mem}, push AS (
+          SELECT split_part(entry_key, ':', 2) AS room, field AS member, value->>'endpoint' AS endpoint
+          FROM recap_storage WHERE entry_key LIKE 'room1:%:rpush' AND ${live}
+        )
+        SELECT name, job, endpoint FROM mem LEFT JOIN rec USING (room, member) LEFT JOIN push USING (room, member)`);
       const { rows } = await query(
         `SELECT split_part(entry_key, ':', 3) AS day, field, value FROM recap_storage
          WHERE entry_key LIKE 'room1:events:%' AND ${live} ORDER BY 1, 2`,
       );
       const events = {};
       for (const { day, field, value } of rows) (events[day] ||= {})[field] = Number(value);
-      return { usage, events };
+      return { usage, seats, events };
     },
     async pruneExpired() {
       await query(
