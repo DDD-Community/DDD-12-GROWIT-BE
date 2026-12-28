@@ -34,7 +34,7 @@ export function ogFor(origin, room, hostName) {
 export function injectOg(html, og) {
   const tags = [
     `<meta property="og:type" content="website">`,
-    `<meta property="og:site_name" content="그로잇 회고 방">`,
+    `<meta property="og:site_name" content="그로잇 리캡">`,
     `<meta property="og:title" content="${esc(og.title)}">`,
     `<meta property="og:description" content="${esc(og.description)}">`,
     `<meta property="og:url" content="${esc(og.url)}">`,
