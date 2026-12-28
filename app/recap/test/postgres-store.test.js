@@ -108,6 +108,9 @@ test("usageStats: 들어온 날(한국 날짜)별로 참여자 · 답한 사람 
   await store.hset(id, "recap", "m2", { job: "j" });
   await store.countEvent(day, "room_join");
   await raw.query(`INSERT INTO recap_storage VALUES ($1, 'old', '{"joinedAt":"2001-01-02T01:00:00Z"}', now() - interval '1 second')`, [`room1:${id}:mem`]);
+  const gone = newId(); // 방 행이 먼저 만료되고 참여자 행만 하루쯤 더 남은 방은 세지 않아요
+  await store.createRoom(gone, roomOf(gone), { id: "h1", joinedAt: "2001-01-02T01:00:00.000Z" });
+  await raw.query("UPDATE recap_storage SET expires_at = now() - interval '1 second' WHERE entry_key = $1", [`room1:${gone}`]);
   try {
     const { usage, events } = await store.usageStats();
     assert.deepEqual(usage.find((r) => r.day === day), { is_total: false, day, rooms: 1, members: 2, answered: 1, shared: 1 });
@@ -116,6 +119,6 @@ test("usageStats: 들어온 날(한국 날짜)별로 참여자 · 답한 사람 
     assert.equal(total.members, before.members + 2);
     assert.equal(events[day].room_join, 1);
   } finally {
-    await raw.query("DELETE FROM recap_storage WHERE entry_key LIKE $1 OR entry_key = $2", [`room1:${id}%`, `room1:events:${day}`]);
+    await raw.query("DELETE FROM recap_storage WHERE entry_key LIKE $1 OR entry_key LIKE $2 OR entry_key = $3", [`room1:${id}%`, `room1:${gone}%`, `room1:events:${day}`]);
   }
 });

@@ -184,7 +184,8 @@ export function createPostgresStore() {
         WITH mem AS (
           SELECT split_part(entry_key, ':', 2) AS room, field AS member,
                  to_char((value->>'joinedAt')::timestamptz AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS day
-          FROM recap_storage WHERE entry_key LIKE 'room1:%:mem' AND ${live}
+          FROM recap_storage AS seat WHERE entry_key LIKE 'room1:%:mem' AND ${live}
+            AND EXISTS (SELECT 1 FROM recap_storage WHERE entry_key = 'room1:' || split_part(seat.entry_key, ':', 2) AND field = '' AND ${live})
         ), ans AS (
           SELECT DISTINCT split_part(entry_key, ':', 2) AS room, split_part(field, ':', 2) AS member
           FROM recap_storage WHERE entry_key LIKE 'room1:%:ans' AND ${live}
