@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.67.3](https://github.com/DDD-Community/DDD-12-GROWIT-BE/compare/v1.67.2...v1.67.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* build backend jar before Lambda image ([8536837](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/85368379a96e5a491c07d16f0602e63c401cc950))
+* honor HTTPS proxy headers for OAuth ([d958285](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/d958285a37969a750513a8694a973d10e6aadf52))
+* persist OAuth state across Lambda instances ([679b86d](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/679b86d8448b2d0944a8b96f269af70f403b224f))
+* **todo:** align routine scope semantics with the requirement on develop ([6cf9a28](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/6cf9a2865644fc9e57e68d5af3301fd5881ee88c))
+* **todo:** align the ported routine scope work with develop's todo fields ([68e5fad](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/68e5fad899d1917e7ca4a240a235a456f25d7aef))
+* **todo:** close the gaps the third review round found ([71a87e1](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/71a87e1cabf4a0599a1dca6a882123b8a34086fe))
+* **todo:** 반복 투두 범위 정합성 및 데이터 손실 차단 (develop 반영) ([42c3c64](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/42c3c64b457a15098a0ea5045c918b0d214867f5))
+
+
+### Performance Improvements
+
+* reduce Lambda cold start initialization ([69d0b6a](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/69d0b6af0ebb814e6437994dc122346f1f27b8e3))
+
 ## [1.67.2](https://github.com/DDD-Community/DDD-12-GROWIT-BE/compare/v1.67.1...v1.67.2) (2026-05-24)
 
 
