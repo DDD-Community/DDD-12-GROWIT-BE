@@ -123,7 +123,9 @@ test("room credentials, renderer proxy and browser push are wired to the service
   assert.equal(stats.status, db ? 200 : 503);
   if (db) {
     const text = await stats.text();
-    assert.ok(JSON.parse(text).total.members >= 1);
+    const { total } = JSON.parse(text);
+    assert.ok(total.members >= 1);
+    assert.ok(total.people.sameDevice <= total.members && total.people.sameName <= total.people.sameDevice);
     for (const secret of ["QA host", "Recap QA room", roomId, memberId]) assert.ok(!text.includes(secret));
   }
 
