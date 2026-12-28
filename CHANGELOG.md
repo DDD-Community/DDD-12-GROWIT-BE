@@ -1,5 +1,57 @@
 # Changelog
 
+## [1.68.0](https://github.com/DDD-Community/DDD-12-GROWIT-BE/compare/v1.67.2...v1.68.0) (2026-12-28)
+
+
+### Features
+
+* **recap:** 비공개 B2 버킷에서 영상 전송 ([#474](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/474)) ([b139cf0](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/b139cf0b7a6ab503119868d3373f80e8cd941fcd))
+* **recap:** 이용률 집계를 편지 쓴 사람 기준으로 바꾸고 추정 인원 추가 ([#493](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/493)) ([3acf29c](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/3acf29cec1641e4cd672807261ea7c4badb3a673))
+* **recap:** 이용률 합계를 보는 집계 주소 추가 ([#491](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/491)) ([4360d77](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/4360d77e0f2cc17d0ad651e4995fa9ad6ff71c80))
+* **recap:** 회고 방 원본 최신본 옮기기 (초대장 미리보기 · 눈송이 1회권 · 알림 수정) ([#471](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/471)) ([ce8ad32](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/ce8ad32776bb36834c9ff9f589f4ee2b43c2b0d6))
+
+
+### Bug Fixes
+
+* add one-shot FlywayMigrationStrategy to realign V22/V23 checksums ([8b9cb23](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/8b9cb23d942af6fa2bb2a008955b69fb47bf0f0d))
+* add one-shot FlywayMigrationStrategy to realign V22/V23 checksums ([85e73fe](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/85e73fef96afabd01027bd4b25d559597b86324c))
+* add one-shot FlywayMigrationStrategy to realign V22/V23 checksums ([df60a0d](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/df60a0d22ef42f9ee516eb54c06daaf3aaa5ddc0))
+* advance todo category migration version ([d89df5e](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/d89df5edee9626d26e700c5d6fcdef42ac90bdba))
+* align production Flyway migrations with develop ([995da7d](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/995da7d634d974eee7e468042f67d8fbb589ee34))
+* build backend jar before Lambda image ([656ab91](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/656ab9196c628ad9e97aafac9dc85ff8b2e68ee6))
+* **ci:** 개발 이미지가 없어도 운영 배포를 계속하고 개발 DB 설정을 먼저 복원 ([#483](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/483)) ([094b378](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/094b378a270c8dbe69e94eccf3b374db490cd97f))
+* deserialize todo category requests ([6f831c9](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/6f831c9b8a49f977bf0678e85d1a8c070aa84f0a))
+* honor HTTPS proxy headers for OAuth ([2e1afc3](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/2e1afc3ed75387402d495c60f498669365777363))
+* make todo category migration repeatable ([42c7fc8](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/42c7fc887db6af75088d82eacf1f73f8cb672958))
+* normalize legacy todo categories ([575b97b](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/575b97b975b9017236a3383fc8b3374d56b3ec22))
+* persist OAuth state across Lambda instances ([72b63c1](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/72b63c1ef5cbe4ae3b9d2d01d9e23f8d25f17115))
+* persist todo categories and calendar counts ([5d1892d](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/5d1892dcf1c94e9db6ad92f362cf66a449d3a047))
+* preserve category for routine todos ([add7681](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/add768189139df23eb4c0e64e00bac38dc94d1b7))
+* **recap:** hide personal machine name in video server down message ([3eb3e53](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/3eb3e531debcc4db5a56cf471a28ba0f7a7251c9))
+* **recap:** retry dropped video parts and fall back to the video server when B2 fails ([#487](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/487)) ([2ab34e1](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/2ab34e1fb2f970c7609ba2538cf42afc07028fbe))
+* **recap:** wait for the recap process on cold start instead of killing it ([#488](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/488)) ([b5c8a91](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/b5c8a91b3ef95830cc2829ea339048db116fcabe))
+* **recap:** 쉬었다 깨어난 뒤 첫 POST가 503이 되지 않게 연결을 다시 쓰지 않기 ([#485](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/485)) ([8cc7f6f](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/8cc7f6f6b18f5f6c62eb008aa207b8c223b217d9))
+* **recap:** 영상 서버 연결 단계 실패는 한 번 더 보내기 ([#479](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/479)) ([169fc1f](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/169fc1febb5bcdee8100614d0765c5680fb781a9))
+* **recap:** 저장소 DB 왕복 줄이기 (방 한 번에 읽기 · 비교 후 교체 · 만료 갱신 줄이기) ([#475](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/475)) ([8060b5f](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/8060b5fdeb29bfbd9a8ad5cd612f0c524f9cf6d1))
+* remove one-shot Flyway repair after production recovery ([0ce3a6a](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/0ce3a6ad93c4e112aa3a916dc7e5db0e9734ff18))
+* remove one-shot Flyway repair after production recovery ([31838ee](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/31838eeacb8d2c469938871268b8dd910592b22b))
+* remove one-shot Flyway repair after production recovery ([8fee30b](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/8fee30be77f1cef763ff888a33b96520fd5b060b))
+* **todo:** close remaining silent-failure paths in routine scope edits ([a8a0b57](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/a8a0b5788f558afac68c1c1633a2d9b72d113e77))
+* **todo:** close the gaps the third review round found ([f5756c2](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/f5756c2782e7745226d0f002d05334f06923ccd4))
+* **todo:** correct routine scope semantics and stop data loss on routine edits ([8b97b32](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/8b97b32794f4725ff4a4ae00a764b30fb4b91338))
+* **todo:** require an explicit scope on every routine-carrying update ([f649a92](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/f649a92fe8af294317b49f7e3c1df7398170cce3))
+* **todo:** 반복 투두 '해당 날짜 이후' 범위 정합성 및 데이터 손실 차단 ([94656eb](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/94656eb1644303cca553a18b1546ebdf6383f636))
+* 리캡 보안 수정 — OAuth 쿠키 서명, 디스코드 웹훅 환경변수화, 영상 제한용 IP ([790ed5e](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/790ed5ee5872a47a26c139b28874d4a2ba9772f8))
+* 리캡 보안 수정 — OAuth 쿠키 서명, 디스코드 웹훅 환경변수화, 영상 제한용 IP ([c36b6a4](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/c36b6a46fbae9c51406004e895ea22d247368dca))
+* 리캡 영상 서버 연결 실패 문구에서 개인 PC 이름 빼기 ([9470b91](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/9470b91acdd81ffc3d5871a68a8f6d12bff37b72))
+
+
+### Performance Improvements
+
+* add home bootstrap endpoint ([b380977](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/b38097701bf98f13b1e77f7f021f74b9dfcf3a04))
+* reduce Lambda cold start initialization ([2bbc72f](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/2bbc72f8861a6c934df0aaee86772ca7da869ea3))
+* warm database on readiness checks ([4402d21](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/4402d21cb94c4871b5bb5f8a91abca7dc3ac784b))
+
 ## [1.67.0](https://github.com/DDD-Community/DDD-12-GROWIT-BE/compare/v1.66.3...v1.67.0) (2026-05-03)
 
 
