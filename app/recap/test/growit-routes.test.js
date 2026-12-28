@@ -125,7 +125,7 @@ test("room credentials, renderer proxy and browser push are wired to the service
     const text = await stats.text();
     const { total } = JSON.parse(text);
     assert.ok(total.members >= 1);
-    assert.ok(total.people.sameDevice <= total.members && total.people.sameName <= total.people.sameDevice);
+    assert.deepEqual(Object.keys(total), ["rooms", "members", "wrote", "wrotePct", "shared", "sharedPct"]); // 합계만 내보내요
     for (const secret of ["QA host", "Recap QA room", roomId, memberId]) assert.ok(!text.includes(secret));
   }
 
