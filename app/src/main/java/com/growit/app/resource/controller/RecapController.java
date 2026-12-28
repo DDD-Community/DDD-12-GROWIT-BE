@@ -92,7 +92,7 @@ public class RecapController {
     if (recapProcess != null) recapProcess.destroy();
   }
 
-  @RequestMapping("/{endpoint:room|video|push|track|link|shot|health}")
+  @RequestMapping("/{endpoint:room|video|push|track|link|shot|stats|health}")
   public ResponseEntity<byte[]> forward(@PathVariable String endpoint, HttpServletRequest request) {
     return forwardPath("/api/" + endpoint, request, false);
   }
@@ -131,7 +131,8 @@ public class RecapController {
           if (value != null) upstream.header(name, value);
         }
       }
-      if ("/api/push".equals(upstreamPath) && "GET".equals(request.getMethod())) {
+      if (List.of("/api/push", "/api/stats").contains(upstreamPath)
+          && "GET".equals(request.getMethod())) {
         String authorization = request.getHeader("Authorization");
         if (authorization != null) upstream.header("Authorization", authorization);
       }

@@ -210,6 +210,12 @@ export async function countEvent(day, name) {
   const d = devLoad(); d.events[day] = d.events[day] || {}; d.events[day][name] = (d.events[day][name] || 0) + 1; devSave();
 }
 
+// 이용률 집계(api/stats.js). Postgres 에서만 세요
+export async function usageStats() {
+  if (!db) throw new StoreMissingError();
+  return db.usageStats();
+}
+
 /* ---------- 파티 방에서의 자리 (1초쯤마다 주고받는 위치·행동) ---------- */
 // 오래 남길 값이 아니라서, 로컬에서는 파일에 쓰지 않고 메모리에만 둬요. Redis 에서는 마지막으로 쓴 뒤 10분쯤 지나면 지워져요.
 const mem = new Map();

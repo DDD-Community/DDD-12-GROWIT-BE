@@ -58,6 +58,7 @@ jobs:
           RECAP_VAPID_PUBLIC_KEY: ${{ secrets.RECAP_VAPID_PUBLIC_KEY }}
           RECAP_VAPID_PRIVATE_KEY: ${{ secrets.RECAP_VAPID_PRIVATE_KEY }}
           RECAP_CRON_SECRET: ${{ secrets.RECAP_CRON_SECRET }}
+          RECAP_STATS_SECRET: ${{ secrets.RECAP_STATS_SECRET }}
           RECAP_VIDEO_API_BASE: ${{ vars.RECAP_VIDEO_API_BASE || 'https://slow-teeth-logical-legislation.trycloudflare.com' }}
           RECAP_VIDEO_API_AUTH: ${{ secrets.RECAP_VIDEO_API_AUTH }}
           RECAP_GOOGLE_CLIENT_ID: ${{ secrets.RECAP_GOOGLE_CLIENT_ID }}
@@ -92,6 +93,7 @@ jobs:
               VAPID_PUBLIC_KEY: env.RECAP_VAPID_PUBLIC_KEY,
               VAPID_PRIVATE_KEY: env.RECAP_VAPID_PRIVATE_KEY,
               CRON_SECRET: env.RECAP_CRON_SECRET,
+              RECAP_STATS_SECRET: env.RECAP_STATS_SECRET,
               VIDEO_API_BASE: env.RECAP_VIDEO_API_BASE,
               VIDEO_API_AUTH: env.RECAP_VIDEO_API_AUTH,
               VIDEO_TEAM_CODE: env.RECAP_VIDEO_TEAM_CODE,

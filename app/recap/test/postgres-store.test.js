@@ -97,3 +97,28 @@ test("touchRoom: 방 행을 하루 여유로 늘릴 때는 막 60일로 쓴 행�
   const r = await rows(id);
   for (const [k, v] of Object.entries(r)) assert.ok(v.ttl >= r[`room1:${id}|`].ttl, k + " 이 방보다 먼저 지워져요 " + JSON.stringify(r));
 });
+
+test("usageStats: 들어온 날(한국 날짜)별로 참여자 · 답한 사람 · Recap 올린 사람을 한 번씩만 세요", { skip }, async () => {
+  const before = (await store.usageStats()).usage.find((r) => r.is_total);
+  const id = newId(), day = "2001-01-02"; // 다른 시험과 겹치지 않는 날
+  await store.createRoom(id, roomOf(id), { id: "h1", joinedAt: "2001-01-01T15:00:00.000Z" }); // 한국은 1월 2일 0시
+  await store.hset(id, "mem", "m2", { id: "m2", joinedAt: "2001-01-02T14:59:59.000Z" });
+  await store.hset(id, "ans", "0:h1", { text: "a" });
+  await store.hset(id, "ans", "1:h1", { text: "b" }); // 두 장에 답해도 한 사람
+  await store.hset(id, "recap", "m2", { job: "j" });
+  await store.countEvent(day, "room_join");
+  await raw.query(`INSERT INTO recap_storage VALUES ($1, 'old', '{"joinedAt":"2001-01-02T01:00:00Z"}', now() - interval '1 second')`, [`room1:${id}:mem`]);
+  const gone = newId(); // 방 행이 먼저 만료되고 참여자 행만 하루쯤 더 남은 방은 세지 않아요
+  await store.createRoom(gone, roomOf(gone), { id: "h1", joinedAt: "2001-01-02T01:00:00.000Z" });
+  await raw.query("UPDATE recap_storage SET expires_at = now() - interval '1 second' WHERE entry_key = $1", [`room1:${gone}`]);
+  try {
+    const { usage, events } = await store.usageStats();
+    assert.deepEqual(usage.find((r) => r.day === day), { is_total: false, day, rooms: 1, members: 2, answered: 1, shared: 1 });
+    const total = usage.find((r) => r.is_total);
+    assert.equal(total.rooms, before.rooms + 1);
+    assert.equal(total.members, before.members + 2);
+    assert.equal(events[day].room_join, 1);
+  } finally {
+    await raw.query("DELETE FROM recap_storage WHERE entry_key LIKE $1 OR entry_key LIKE $2 OR entry_key = $3", [`room1:${id}%`, `room1:${gone}%`, `room1:events:${day}`]);
+  }
+});
