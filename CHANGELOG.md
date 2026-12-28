@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.68.1](https://github.com/DDD-Community/DDD-12-GROWIT-BE/compare/v1.68.0...v1.68.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **recap:** 이용률 집계에서 추정 인원 빼기 ([#497](https://github.com/DDD-Community/DDD-12-GROWIT-BE/issues/497)) ([5689478](https://github.com/DDD-Community/DDD-12-GROWIT-BE/commit/56894788c5510c80502b5ede2670fe51232d59cb))
+
 ## [1.68.0](https://github.com/DDD-Community/DDD-12-GROWIT-BE/compare/v1.67.2...v1.68.0) (2026-12-28)
 
 
