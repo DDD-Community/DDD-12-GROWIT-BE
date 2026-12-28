@@ -53,6 +53,7 @@ test("room credentials, renderer proxy and browser push are wired to the service
     VIDEO_API_AUTH: "tester:local-only",
     VIDEO_TEAM_CODE: "local-team",
     CRON_SECRET: "local-scheduler",
+    RECAP_STATS_SECRET: "local-stats",
     RECAP_GOOGLE_CLIENT_ID: "test-client",
     RECAP_GOOGLE_CLIENT_SECRET: "test-secret",
     RECAP_INTEGRATION_KEY: "ab".repeat(32),
@@ -115,6 +116,16 @@ test("room credentials, renderer proxy and browser push are wired to the service
   assert.equal((await (await call("push")).json()).key, vapid.pub);
   assert.equal((await call("push?check=1")).status, 401);
   assert.equal((await call("push?check=1", { headers: { Authorization: "Bearer local-scheduler" } })).status, 200);
+
+  assert.equal((await call("stats")).status, 401);
+  assert.equal((await call("stats", { headers: { Authorization: "Bearer local-scheduler" } })).status, 401); // 알림용 비밀 값으로는 못 봐요
+  const stats = await call("stats", { headers: { Authorization: "Bearer local-stats" } });
+  assert.equal(stats.status, db ? 200 : 503);
+  if (db) {
+    const text = await stats.text();
+    assert.ok(JSON.parse(text).total.members >= 1);
+    for (const secret of ["QA host", "Recap QA room", roomId, memberId]) assert.ok(!text.includes(secret));
+  }
 
   if (db) {
     const connection = "http://127.0.0.1:" + port + "/externals/recap/integrations/calendar/";

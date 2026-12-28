@@ -1,6 +1,6 @@
 # Growit Recap API
 
-The Spring BE exposes `/externals/recap/{room,video,push,link,track,shot,health}`. It forwards only those routes and the Recap protocol headers to the Node service bound to container loopback. Recap browser requests do not use Growit authentication cookies or tokens. Room seat keys continue to protect member-only data.
+The Spring BE exposes `/externals/recap/{room,video,push,link,track,shot,stats,health}`. It forwards only those routes and the Recap protocol headers to the Node service bound to container loopback. Recap browser requests do not use Growit authentication cookies or tokens. Room seat keys continue to protect member-only data.
 
 The API and Spring run in the same Lambda image. The Recap service initializes its own table in the Growit PostgreSQL database under an advisory lock. The existing Growit application and its Flyway migrations start independently. The production image requires PostgreSQL. Local tests may use an isolated file store. Set `RECAP_TEST_DATABASE_URL` to a disposable PostgreSQL database to run the integration test against Postgres.
 
@@ -11,3 +11,5 @@ For private Backblaze B2 MP4 delivery, first deploy and configure the renderer a
 Music capture reading (`/api/shot`) and AI letter replies use `ANTHROPIC_API_KEY`, which the production CD reads from `RECAP_ANTHROPIC_API_KEY` in the GitHub `production` environment. Without it, capture reading answers 503 and letter replies fall back to written templates.
 
 Web Push uses `RECAP_VAPID_PUBLIC_KEY` and `RECAP_VAPID_PRIVATE_KEY` in the GitHub `production` environment. The default branch's scheduled workflow uses the repository secret `RECAP_CRON_SECRET` to deliver due room notifications and retry checking rendering progress. Public health reports which features are configured. iOS supports Web Push in an installed Home Screen web app. Native WebView background delivery requires native notification registration and a new app release.
+
+`GET /externals/recap/stats` returns usage totals (rooms, members, members who answered, members who shared a Recap, by join date in KST) and daily event counts. It never returns nicknames, answers or room ids. It needs `Authorization: Bearer <RECAP_STATS_SECRET>`, set as a secret in the GitHub `production` environment; without the secret every request gets 401. A person who joins two rooms counts twice. Totals cover only rooms still stored: rooms expire about 60 days after their last activity (later if the reveal date is far off) and event counts 120 days after that day's last event, so save the response if you need older numbers. This repository is public, so do not print the response in GitHub Actions logs.

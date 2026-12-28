@@ -6,6 +6,7 @@ import push from "./api/push.js";
 import link from "./api/link.js";
 import track from "./api/track.js";
 import shot from "./api/shot.js";
+import stats from "./api/stats.js";
 import { databaseReady, storeMode } from "./lib/store.js";
 import { pushOn } from "./lib/push.js";
 import { env } from "./lib/video.js";
@@ -14,6 +15,7 @@ import { send } from "./lib/http.js";
 const routes = new Map([
   ["/api/room", room], ["/api/video", video], ["/api/push", push],
   ["/api/link", link], ["/api/track", track], ["/api/shot", shot],
+  ["/api/stats", stats],
 ]);
 
 http.createServer(async (request, response) => {
