@@ -11,48 +11,61 @@ concurrency:
 
 env:
   AWS_REGION: ap-northeast-2
-  ECR_REPOSITORY: growit-server
   LAMBDA_FUNCTION_NAME: growit-server
   API_URL: https://api.grow-it.me
   PROD_DATABASE_URL: ${{ vars.PROD_DATABASE_URL }}
   DEV_DATABASE_URL: ${{ vars.DEV_DATABASE_URL }}
 
 jobs:
+  # 공개 저장소의 내려받기 한도에 걸리면 같은 러너에서는 다시 해도 실패할 수 있어, 새 러너에서 최대 3번 시도한다.
+  image-1:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build-lambda-image.yml
+    with:
+      environment: production
+      image-tag: prod-${{ github.sha }}
+
+  image-2:
+    needs: image-1
+    if: needs.image-1.outputs.image-uri == ''
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build-lambda-image.yml
+    with:
+      environment: production
+      image-tag: prod-${{ github.sha }}
+
+  image-3:
+    needs: image-2
+    if: needs.image-2.outputs.image-uri == ''
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build-lambda-image.yml
+    with:
+      environment: production
+      image-tag: prod-${{ github.sha }}
+      last-attempt: true
+
   build-and-deploy:
+    needs: [image-1, image-2, image-3]
+    if: ${{ !cancelled() && (needs.image-1.outputs.image-uri || needs.image-2.outputs.image-uri || needs.image-3.outputs.image-uri) }}
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
       id-token: write
+    env:
+      IMAGE_URI: ${{ needs.image-1.outputs.image-uri || needs.image-2.outputs.image-uri || needs.image-3.outputs.image-uri }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: gradle
-      - name: Build application JAR
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:bootJar
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::009075573241:role/growit-github-backend-deploy
           aws-region: ${{ env.AWS_REGION }}
-      - name: Login to Amazon ECR
-        id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and push Lambda image
-        env:
-          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
-          IMAGE_TAG: prod-${{ github.sha }}
-        run: |
-          docker buildx build --platform linux/arm64 --provenance=false --sbom=false \
-            --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" --push ./app
-          echo "IMAGE_URI=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_ENV"
       - name: Capture current development image
         env:
           RECAP_VAPID_PUBLIC_KEY: ${{ secrets.RECAP_VAPID_PUBLIC_KEY }}
